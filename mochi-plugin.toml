@@ -1,0 +1,110 @@
+# Translates the selection, or what you type in the control center, with DeepL
+# or Claude Code.
+
+[plugin]
+id = "traducteur"
+name = "Traducteur"
+version = "0.1.0"
+description = "Translate the text you selected or typed, with DeepL or Claude Code"
+authors = ["Xonex5"]
+api = 1
+
+[backend]
+exec = "bin/traducteur"
+build = "cargo build --release --locked --target-dir target && install -Dm755 target/release/traducteur bin/traducteur"
+needs = ["curl", "wl-paste", "xdg-open"]
+
+[[actions]]
+name = "selection"
+description = "Translate the text selected in the window you're in, and show it on the island"
+
+[[actions]]
+name = "clipboard"
+description = "Translate the text you copied last, and show it on the island"
+
+[[actions]]
+name = "show"
+description = "Translate some text, and show it on the island"
+args = [{ name = "text", description = "What to translate", rest = true }]
+
+[[actions]]
+name = "text"
+description = "Translate some text, and print it"
+args = [{ name = "text", description = "What to translate", rest = true }]
+
+[[actions]]
+name = "start"
+description = "Close the control center, then translate the selection; the card sends this"
+
+[[actions]]
+name = "page"
+description = "Translate the text typed on the page; the page sends this"
+args = [{ name = "text", description = "What to translate; nothing clears the page", optional = true, rest = true }]
+
+[[actions]]
+name = "expand"
+description = "Open the translation on the island in the control center; its button sends this"
+
+[[actions]]
+name = "copy"
+description = "Copy the last translation"
+args = [
+    { name = "place", description = "The one on the island or on the page; the last one when left out", kind = "choice", choices = ["island", "page"], optional = true },
+]
+
+[[actions]]
+name = "cancel"
+description = "Stop translating, and close the translation on the island"
+
+[[actions]]
+name = "into"
+description = "Set the language to translate into"
+args = [{ name = "language", description = "Its code, like fr, en-US or pt-BR" }]
+
+[[actions]]
+name = "other"
+description = "Set the language for text that is already in the first one"
+args = [{ name = "language", description = "Its code, like fr, en-US or pt-BR" }]
+
+[[actions]]
+name = "key"
+description = "Check a DeepL API key and keep it; the page sends this"
+args = [{ name = "key", description = "The key, from deepl.com/your-account/keys" }]
+
+[[actions]]
+name = "forget-key"
+description = "Delete the DeepL key kept here"
+
+[[actions]]
+name = "get-key"
+description = "Open DeepL's page with your API keys"
+
+[[actions]]
+name = "status"
+description = "Print who translates, the languages, and what is missing"
+
+[[contributions]]
+target = "control-center"
+kind = "card"
+id = "translate"
+view = "Card"
+title = "Traducteur"
+icon = "translate"
+order = 47
+options = { span = 1, rows = 1 }
+
+[[contributions]]
+target = "control-center"
+kind = "page"
+id = "page"
+view = "Page"
+title = "Traducteur"
+icon = "translate"
+order = 47
+
+[settings.engine]
+choices = ["auto", "deepl", "claude"]
+
+[settings.max_characters]
+min = 500
+max = 50000
