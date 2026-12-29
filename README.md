@@ -19,11 +19,11 @@ Created by [Xonex5](https://github.com/Xonex5).
 
 There is one model from each language into English and one back, so German into French goes through English. The plugin downloads a model the first time a text needs it, 12 to 45 MB each, and the island says how far the download is. After that it works without a network. The models are in `~/.local/share/traducteur`, about 35 MB each, and `mochi ipc traducteur status` lists them. Delete a folder there to get its space back.
 
-[`models/catalog.tsv`](models/catalog.tsv) fixes the version of every model, with the SHA-256 the plugin checks before it uses one.
+[`models/catalog.tsv`](models/catalog.tsv) fixes the version of every model, with the SHA-256 the plugin checks before it uses one. The files are in [a release of this repository](https://github.com/Xonex5/mochi-traducteur/releases/tag/models-1), since Mozilla's server is meant for Firefox.
 
 ## What leaves your computer
 
-Nothing you translate. The only requests are the downloads of the models, which tell the server the languages you use.
+Nothing you translate. The only requests are the downloads of the models from GitHub, which tell it the languages you use.
 
 The plugin never logs or saves the texts. The page's last text stays in memory until Mochi restarts, or until you clear it.
 
@@ -110,7 +110,7 @@ mochi ipc traducteur status           # the languages, the models here, what is 
 cargo test --release -- --ignored
 ```
 
-`models/update.py` writes the catalog again from Firefox's current list.
+`models/update.py` writes the catalog again from Firefox's current list, and says how to publish the models it names.
 
 ## Licences
 

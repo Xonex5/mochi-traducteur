@@ -16,9 +16,9 @@ use tokio::sync::Mutex;
 use crate::programs::{Request, Translation, command, first_line, run};
 use crate::{detect, languages};
 
-/// Where the models are, by their name in the catalog.
-const HOST: &str =
-    "https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models-v2/";
+/// Where the models are, by their name in the catalog: a copy, since Mozilla's
+/// server is meant for Firefox.
+const HOST: &str = "https://github.com/Xonex5/mochi-traducteur/releases/download/models-1/";
 /// The models: see `models/update.py`, which writes it.
 const CATALOG: &str = include_str!("../models/catalog.tsv");
 /// The longest a file may take, for the slowest line.
