@@ -98,7 +98,7 @@ mochi ipc traducteur status           # the languages, the models here, what is 
 
 ## Limits
 
-- A word or two is often not enough to detect a language, and neighbours like Slovak and Czech or Malay and Indonesian get mixed up. In a test on 100 real sentences in each language, it was right 98% of the time for 12 large ones, like German and Arabic, and 84% for all of them. Your two languages count for more, and the page has a From button.
+- A word or two is often not enough to detect a language, and neighbours like Slovak and Czech or Malay and Indonesian get mixed up. In a test on 100 real sentences in each language, it was right 98% of the time for 12 large ones, like German and Arabic, and 84% for all of them. The sentences came from Tatoeba, which also trained the model, so expect a little less. Your two languages count for more, and the page has a From button.
 - Between two languages other than English, a word with two meanings in English can take the wrong one: German "frei" for a room came out as French "gratuite".
 - A few programs don't share their selection. Copy the text there, then use `clipboard`.
 
