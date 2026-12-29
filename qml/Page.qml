@@ -4,30 +4,26 @@ import QtQuick
 import qs.island
 
 // The control center page: what you type on the left, its translation on the
-// right. Enter translates, Shift+Enter starts a new line. The two languages are
-// buttons above that open the list; the key opens where the DeepL key goes.
+// right. Enter translates, Shift+Enter starts a new line. The languages are
+// buttons above that open the list.
 Item {
     id: root
 
     property var payload: null
     readonly property var page: payload?.page ?? ({})
     readonly property bool working: page.working === true
-    readonly property bool deepl: payload?.key === true
-    readonly property var usage: payload?.usage ?? null
-    // What the page shows: "text", the list for the "into" or the "other"
-    // language, or the "key".
+    // What the page shows: "text", or the list for the "from", the "into" or the
+    // "other" language.
     property string view: "text"
     // The translation is of this text; the one typed since isn't translated.
     readonly property bool fresh: page.text !== undefined && edit.text.trim() === (page.source ?? "").trim()
     readonly property int bodyHeight: 280
-    readonly property bool checking: payload?.checking === true
-
-    // A key that works closes the view it was typed in.
-    onCheckingChanged: {
-        if (checking || view !== "key" || !deepl || payload?.key_problem)
-            return;
-        key.text = "";
-        show("text");
+    readonly property var choices: {
+        const languages = payload?.available ?? [];
+        return view === "from" ? [{
+                code: "",
+                title: "Detect it"
+            }, ...languages] : languages;
     }
 
     implicitWidth: 720
@@ -45,11 +41,11 @@ Item {
 
     function show(view: string): void {
         root.view = root.view === view ? "text" : view;
-        Qt.callLater(() => (root.view === "key" ? key : edit).forceActiveFocus());
+        Qt.callLater(() => edit.forceActiveFocus());
     }
 
     function pick(code: string): void {
-        Daemon.command("traducteur", root.view, [code]);
+        Daemon.command("traducteur", root.view, code === "" ? [] : [code]);
         if (edit.text.trim() !== "")
             translate();
         show("text");
@@ -85,7 +81,17 @@ Item {
 
             Caption {
                 anchors.verticalCenter: parent.verticalCenter
-                text: "Into"
+                text: "From"
+            }
+
+            Language {
+                opens: "from"
+                text: root.payload?.from_title ?? "Detect it"
+            }
+
+            Caption {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "into"
             }
 
             Language {
@@ -102,15 +108,6 @@ Item {
                 opens: "other"
                 text: root.payload?.other_title ?? ""
             }
-        }
-
-        Button {
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            tone: root.view === "key" ? "accent" : "ghost"
-            icon: "key"
-            text: root.deepl ? "DeepL key" : "Add a DeepL key"
-            onClicked: root.show("key")
         }
     }
 
@@ -221,7 +218,7 @@ Item {
                     selectByMouse: true
                     wrapMode: TextEdit.Wrap
                     textFormat: TextEdit.PlainText
-                    text: root.working ? "Translating…" : root.page.error ?? root.page.text ?? ""
+                    text: root.working ? root.page.step ?? "Translating…" : root.page.error ?? root.page.text ?? ""
                     color: root.page.error ? Theme.danger : root.fresh ? Theme.foreground : Theme.muted
                     selectionColor: Theme.accent
                     font.pixelSize: Theme.textBody
@@ -231,20 +228,20 @@ Item {
         }
     }
 
-    // The languages, for "into" or "other".
+    // The languages, for "from", "into" or "other".
     Grid {
         id: grid
 
-        readonly property int perColumn: Math.ceil((root.payload?.available ?? []).length / columns)
+        readonly property int perColumn: Math.ceil(root.choices.length / columns)
 
         anchors.fill: body
-        visible: root.view === "into" || root.view === "other"
-        columns: 4
+        visible: root.view !== "text"
+        columns: 5
         flow: Grid.TopToBottom
         rows: perColumn
 
         Repeater {
-            model: grid.visible ? root.payload?.available ?? [] : []
+            model: grid.visible ? root.choices : []
 
             Rectangle {
                 id: choice
@@ -283,99 +280,6 @@ Item {
         }
     }
 
-    // The DeepL key.
-    Column {
-        anchors.left: body.left
-        anchors.right: body.right
-        anchors.verticalCenter: body.verticalCenter
-        visible: root.view === "key"
-        spacing: Theme.spaceMedium
-
-        Text {
-            width: parent.width
-            text: root.deepl ? "DeepL has your key. Paste another one here to replace it." : "Paste your DeepL API key. Without one, Claude Code translates."
-            wrapMode: Text.Wrap
-            color: Theme.foreground
-            font.pixelSize: Theme.textBody
-            font.family: Theme.fontFamily
-        }
-
-        Row {
-            width: parent.width
-            spacing: Theme.spaceSmall
-
-            Rectangle {
-                width: parent.width - save.width - parent.spacing
-                height: Theme.controlHeight
-                radius: height / 2
-                color: Theme.surface
-
-                TextInput {
-                    id: key
-
-                    anchors.left: parent.left
-                    anchors.leftMargin: Theme.spaceMedium
-                    anchors.right: parent.right
-                    anchors.rightMargin: Theme.spaceMedium
-                    anchors.verticalCenter: parent.verticalCenter
-                    echoMode: TextInput.Password
-                    selectByMouse: true
-                    color: Theme.foreground
-                    selectionColor: Theme.accent
-                    font.pixelSize: Theme.textBody
-                    font.family: Theme.fontFamily
-                    clip: true
-                    onAccepted: save.clicked()
-                }
-            }
-
-            Button {
-                id: save
-
-                height: Theme.controlHeight
-                tone: "accent"
-                text: root.checking ? "Checking…" : "Save"
-                enabled: key.text.trim() !== "" && !root.checking
-                onClicked: Daemon.command("traducteur", "key", [key.text.trim()])
-            }
-        }
-
-        Text {
-            width: parent.width
-            visible: text !== ""
-            text: root.payload?.key_problem ?? ""
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            color: Theme.danger
-            font.pixelSize: Theme.textBody
-            font.family: Theme.fontFamily
-        }
-
-        Row {
-            spacing: Theme.spaceSmall
-
-            Button {
-                icon: "open_in_new"
-                text: "My keys on deepl.com"
-                onClicked: Daemon.command("traducteur", "get-key", [])
-            }
-
-            Button {
-                visible: root.deepl
-                tone: "ghost"
-                icon: "trash"
-                text: "Forget this key"
-                onClicked: Daemon.command("traducteur", "forget-key", [])
-            }
-        }
-
-        Caption {
-            width: parent.width
-            text: "The key stays on this computer, in a file only you can read. The texts you translate go to DeepL, or to Anthropic with Claude Code."
-            wrapMode: Text.Wrap
-        }
-    }
-
     Item {
         id: foot
 
@@ -393,17 +297,9 @@ Item {
             text: {
                 if (root.payload?.problem)
                     return root.payload.problem;
-                const parts = [];
-                if (root.page.text !== undefined) {
-                    parts.push(`${root.page.from ? `${root.page.from} → ` : ""}${root.page.into} with ${root.page.engine}`);
-                    if (root.page.note)
-                        parts.push(root.page.note);
-                } else if (root.payload?.engine) {
-                    parts.push(`Translates with ${root.payload.engine}`);
-                }
-                if (root.deepl && root.usage && !root.page.note)
-                    parts.push(`${root.usage.count.toLocaleString(Qt.locale(), "f", 0)} of ${root.usage.limit.toLocaleString(Qt.locale(), "f", 0)} characters used`);
-                return parts.join(" · ");
+                if (root.page.text !== undefined)
+                    return `${root.page.from ? `${root.page.from} → ` : ""}${root.page.into}, ${root.page.engine}`;
+                return root.payload ? `Translates ${root.payload.engine}` : "";
             }
         }
 

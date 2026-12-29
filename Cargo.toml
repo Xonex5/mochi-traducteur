@@ -1,6 +1,6 @@
 [package]
 name = "mochi-plugin-traducteur"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -10,6 +10,16 @@ name = "traducteur"
 path = "src/main.rs"
 
 [dependencies]
+# Tells what language a text is in, with the model in models/lid.176.ftz.
+fasttext = "0.8"
+# Firefox's translation engine, rewritten in Rust by one of its developers.
+fxtranslate = { version = "0.5.1", default-features = false, features = [
+    "discovery",
+    "fast",
+    "icu-segmenter",
+] }
+# Gives memory back after a translation.
+libc = "0.2"
 # The SDK of the Mochi release installed here. Protocol API 1, as every 0.x.
 mochi-sdk = { git = "https://github.com/DavidutzDev/mochi", tag = "v0.4.8" }
 serde = { version = "1", features = ["derive"] }

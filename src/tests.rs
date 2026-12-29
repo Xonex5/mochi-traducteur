@@ -2,7 +2,6 @@
 //! pair, with shell scripts for curl, claude, wl-paste and wl-copy. Nothing
 //! leaves the computer.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use mochi_sdk::protocol::plugin::{CompositorState, FromPlugin, ToPlugin};
@@ -13,8 +12,6 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
 use super::*;
-
-const FRENCH: &str = "Dis \"oui\" \\ 'non'\n\tà 5 €";
 
 /// A folder removed at the end of the test.
 struct Scratch(PathBuf);
@@ -33,13 +30,6 @@ impl Scratch {
 
     fn read(&self, name: &str) -> Option<String> {
         std::fs::read_to_string(self.0.join(name)).ok()
-    }
-
-    fn keep_key(&self) -> &Self {
-        self.write(
-            "traducteur.key",
-            r#"{"key":"secret:fx","host":"https://api-free.deepl.com"}"#,
-        )
     }
 
     fn languages(&self, into: &str, other: &str) -> &Self {
@@ -62,26 +52,22 @@ fn script(dir: &Path, script: &str) -> Vec<String> {
     vec!["/bin/sh".into(), "-c".into(), script.into(), dir]
 }
 
-/// curl notes its arguments in `curl` and its config in `config`. It answers
-/// 403 to a host in `refused`, else what `status` says, else a translation from
-/// the language in `spoken`. claude notes its text in `claude`.
-fn stand_ins(dir: &Path) -> Engines {
-    Engines {
+/// curl writes half a megabyte that isn't a model, then waits when there is a
+/// `slow`, or has no network with `offline`. claude notes its text in `claude`.
+fn stand_ins(dir: &Path) -> Programs {
+    Programs {
         curl: script(
             dir,
-            r#"for url; do :; done; echo "$*" | tr '\n' ' ' >> "$0/curl"; echo >> "$0/curl"
-            config=$(cat); printf '%s\n' "$config" >> "$0/config"
-            host=${url#https://}; host=${host%%/*}
-            if [ "$(cat "$0/refused" 2>/dev/null)" = "$host" ]; then printf '{"message":"Forbidden"}\n403'; exit; fi
-            if [ -e "$0/offline" ]; then echo 'curl: (6) Could not resolve host' >&2; exit 6; fi
-            case $url in */usage) printf '{"character_count":12,"character_limit":1000}\n200'; exit;; esac
-            if [ -e "$0/status" ]; then printf '{"message":"said"}\n%s' "$(cat "$0/status")"; exit; fi
-            into=${config##*target_lang}; into=${into#*:??}; into=${into%%\\*}
-            printf '{"translations":[{"detected_source_language":"%s","text":"to %s"}]}\n200' "$(cat "$0/spoken")" "$into""#,
+            r#"if [ -e "$0/offline" ]; then echo 'curl: (6) Could not resolve host' >&2; exit 6; fi
+            echo "$*" >> "$0/curl"
+            while [ "$1" != -o ]; do shift; done
+            head -c 500000 /dev/zero > "$2"
+            if [ -e "$0/slow" ]; then sleep 1; echo late > "$0/late"; fi"#,
         ),
         claude: script(
             dir,
             r#"cat > "$0/claude"; printf '%s\n' "$*" >> "$0/prompt"
+            if [ -e "$0/slow" ]; then sleep 1; echo late > "$0/late"; fi
             printf '<from>%s</from>\n<translation lang="x">Bonjour\nle monde</translation>\n' "$(cat "$0/heard" 2>/dev/null || echo en)""#,
         ),
         wl_paste: script(
@@ -89,8 +75,13 @@ fn stand_ins(dir: &Path) -> Engines {
             r#"case $* in *--primary*) f=selected;; *) f=copied;; esac; cat "$0/$f" 2>/dev/null"#,
         ),
         wl_copy: script(dir, r#"cat > "$0/clipboard""#),
-        xdg_open: vec!["true".into()],
     }
+}
+
+/// The settings for the tests that need a translation: a model is too large to
+/// keep one here.
+fn claude() -> Value {
+    json!({ "engine": "claude" })
 }
 
 struct Mochid {
@@ -101,7 +92,7 @@ struct Mochid {
 }
 
 impl Mochid {
-    async fn start(scratch: &Scratch, settings: Value, engines: Engines) -> Self {
+    async fn start(scratch: &Scratch, settings: Value) -> Self {
         let (mochid, plugin) = UnixStream::pair().unwrap();
         let (reader, writer) = mochid.into_split();
         let mut mochid = Self {
@@ -121,10 +112,12 @@ impl Mochid {
                 compositor: CompositorState::default(),
             })
             .await;
+        let programs = stand_ins(&scratch.0);
         let store = Store::new(scratch.0.clone());
+        let models = scratch.0.join("models");
         tokio::spawn(async move {
             let ctx = ModuleCtx::over(plugin).await.unwrap();
-            run(ctx, engines, store).await.unwrap();
+            run(ctx, programs, store, models).await.unwrap();
         });
         assert!(matches!(mochid.read().await, FromPlugin::Hello { .. }));
         mochid
@@ -191,16 +184,21 @@ impl Mochid {
         }
     }
 
-    /// The next activity that isn't still translating.
-    async fn shown(&mut self) -> (u64, ActivitySpec) {
+    /// The next activity whose payload is the one wanted.
+    async fn activity(&mut self, wanted: impl Fn(&Value) -> bool) -> (u64, Value) {
         loop {
             if let FromPlugin::Present { id, spec } = self.read().await {
                 assert_eq!(spec.compact, "Result");
-                if spec.payload["working"] == false {
-                    return (id, spec);
+                if wanted(&spec.payload) {
+                    return (id, spec.payload);
                 }
             }
         }
+    }
+
+    /// What the island shows once it's done.
+    async fn shown(&mut self) -> Value {
+        self.activity(|payload| payload["working"] == false).await.1
     }
 
     async fn state(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
@@ -215,74 +213,19 @@ impl Mochid {
 }
 
 #[tokio::test]
-async fn deepl_translates_the_selection_and_the_copy_button_copies_it() {
-    let scratch = Scratch::new("deepl");
+async fn the_selection_is_translated_and_the_copy_button_copies_it() {
+    let scratch = Scratch::new("selection");
     scratch
-        .keep_key()
-        .languages("en-us", "fr")
-        .write("spoken", "FR")
-        .write("selected", FRENCH);
-    let mut mochid = Mochid::start(&scratch, json!({}), stand_ins(&scratch.0)).await;
+        .languages("fr", "en")
+        .write("selected", " Hello\nworld\n");
+    let mut mochid = Mochid::start(&scratch, claude()).await;
     assert_eq!(mochid.ask("selection", &[]).await, Ok(String::new()));
-    let (_, shown) = mochid.shown().await;
     assert_eq!(
-        shown.payload,
+        mochid.shown().await,
         json!({
-            "text": "to EN-US", "from": "French", "into": "English (American)",
-            "engine": "DeepL", "note": null, "working": false, "copied": false,
+            "text": "Bonjour\nle monde", "from": "English", "into": "French",
+            "engine": "with Claude", "working": false, "step": null, "copied": false,
         })
-    );
-    // What curl reads from its config is the text as it was, and the key is
-    // nowhere among its arguments.
-    let config = scratch.read("config").unwrap();
-    let data = config
-        .lines()
-        .find_map(|line| line.strip_prefix("data-binary = \""))
-        .and_then(|line| line.strip_suffix('"'))
-        .unwrap();
-    let data = data.replace("\\\"", "\"").replace("\\\\", "\\");
-    let body: Value = serde_json::from_str(&data).unwrap();
-    assert_eq!(body, json!({ "text": [FRENCH], "target_lang": "EN-US" }));
-    assert!(config.contains("header = \"Authorization: DeepL-Auth-Key secret:fx\""));
-    assert!(!scratch.read("curl").unwrap().contains("secret"));
-
-    assert_eq!(
-        mochid.ask("copy", &[("place", "island")]).await,
-        Ok(String::new())
-    );
-    assert_eq!(scratch.read("clipboard").unwrap(), "to EN-US");
-}
-
-#[tokio::test]
-async fn a_text_already_in_the_first_language_goes_into_the_other() {
-    let scratch = Scratch::new("other");
-    scratch
-        .keep_key()
-        .languages("fr", "en-gb")
-        .write("spoken", "FR");
-    let mut mochid = Mochid::start(&scratch, json!({}), stand_ins(&scratch.0)).await;
-    assert_eq!(
-        mochid.ask("text", &[("text", "Bonjour")]).await,
-        Ok("to EN-GB".into())
-    );
-}
-
-#[tokio::test]
-async fn without_characters_left_claude_translates_and_says_why() {
-    let scratch = Scratch::new("spent");
-    scratch
-        .keep_key()
-        .languages("fr", "en-us")
-        .write("status", "456");
-    let mut mochid = Mochid::start(&scratch, json!({}), stand_ins(&scratch.0)).await;
-    mochid.command("show", &[("text", "Hello\nworld")]).await;
-    let (_, shown) = mochid.shown().await;
-    assert_eq!(shown.payload["text"], "Bonjour\nle monde");
-    assert_eq!(shown.payload["engine"], "Claude");
-    assert_eq!(shown.payload["from"], "English");
-    assert_eq!(
-        shown.payload["note"],
-        "Your DeepL plan has no characters left"
     );
     assert_eq!(
         scratch.read("claude").unwrap(),
@@ -291,108 +234,123 @@ async fn without_characters_left_claude_translates_and_says_why() {
     let prompt = scratch.read("prompt").unwrap();
     assert!(prompt.contains("--safe-mode --tools  --no-session-persistence"));
     assert!(!prompt.contains("Hello"));
+
+    assert_eq!(
+        mochid.ask("copy", &[("place", "island")]).await,
+        Ok(String::new())
+    );
+    assert_eq!(scratch.read("clipboard").unwrap(), "Bonjour\nle monde");
 }
 
 #[tokio::test]
 async fn claude_is_asked_again_for_a_text_already_in_the_first_language() {
     let scratch = Scratch::new("claude");
-    scratch.languages("fr", "en-us").write("heard", "fr");
-    let mut mochid = Mochid::start(&scratch, json!({}), stand_ins(&scratch.0)).await;
+    scratch.languages("fr", "en").write("heard", "fr");
+    let mut mochid = Mochid::start(&scratch, claude()).await;
     mochid.command("show", &[("text", "Bonjour")]).await;
-    let (_, shown) = mochid.shown().await;
-    assert_eq!(shown.payload["from"], "French");
-    assert_eq!(shown.payload["into"], "English (American)");
-    assert_eq!(shown.payload["note"], Value::Null);
+    let shown = mochid.shown().await;
+    assert_eq!(shown["from"], "French");
+    assert_eq!(shown["into"], "English");
     let prompts = scratch.read("prompt").unwrap();
     let first = prompts.find("You translate texts into French,").unwrap();
-    let second = prompts
-        .find("You translate texts into English (American),")
-        .unwrap();
+    let second = prompts.find("You translate texts into English,").unwrap();
     assert!(first < second);
 }
 
 #[tokio::test]
-async fn deepl_alone_says_what_went_wrong() {
-    let scratch = Scratch::new("alone");
-    scratch.keep_key().write("status", "456");
-    let settings = json!({ "engine": "deepl" });
-    let mut mochid = Mochid::start(&scratch, settings, stand_ins(&scratch.0)).await;
+async fn the_language_set_on_the_page_is_the_texts() {
+    let scratch = Scratch::new("from");
+    scratch.languages("fr", "en");
+    let mut mochid = Mochid::start(&scratch, claude()).await;
     assert_eq!(
-        mochid.ask("text", &[("text", "Hello")]).await,
-        Err("your DeepL plan has no characters left".into())
+        mochid.ask("from", &[("language", "FR")]).await,
+        Ok(String::new())
     );
-    // The network isn't DeepL's own trouble, so `auto` says so too.
-    scratch.write("offline", "");
-    let mut mochid = Mochid::start(&scratch, json!({}), stand_ins(&scratch.0)).await;
+    mochid.command("page", &[("text", "Chat")]).await;
+    let state = mochid.state(|state| state["page"]["text"] != Value::Null);
+    let state = state.await;
+    assert_eq!(state["from_title"], "French");
+    assert_eq!(state["page"]["from"], "French");
+    assert_eq!(state["page"]["into"], "English");
+    // Said by the user, so once is enough.
     assert_eq!(
-        mochid.ask("text", &[("text", "Hello")]).await,
-        Err("can't reach DeepL: (6) Could not resolve host".into())
+        scratch.read("claude").unwrap(),
+        "<text>\nChat\n</text>\n\nThis text is in French. Translate this text into English."
     );
-    assert_eq!(scratch.read("claude"), None);
+    assert_eq!(
+        scratch.read("prompt").unwrap().matches("-p --safe").count(),
+        1
+    );
+    // A cleared page detects it again.
+    mochid.command("page", &[]).await;
+    let state = mochid.state(|state| state["page"]["source"] == "").await;
+    assert_eq!(state["from"], "");
 }
 
 #[tokio::test]
-async fn a_key_is_checked_at_both_addresses_and_kept_for_this_user_only() {
-    let scratch = Scratch::new("key");
-    scratch.write("refused", "api.deepl.com");
-    let mut mochid = Mochid::start(&scratch, json!({}), stand_ins(&scratch.0)).await;
+async fn a_missing_model_is_downloaded_and_the_island_says_how_far_it_is() {
+    let scratch = Scratch::new("download");
+    scratch.languages("fr", "en").write("slow", "");
+    let mut mochid = Mochid::start(&scratch, json!({})).await;
+    let german = [("text", "Die Besprechung fällt morgen aus.")];
+    mochid.command("show", &german).await;
+    let (_, payload) = mochid
+        .activity(|payload| {
+            payload["step"]
+                .as_str()
+                .is_some_and(|step| step.contains(", 1 of"))
+        })
+        .await;
+    assert_eq!(payload["step"], "Downloading German and French, 1 of 45 MB");
+    assert_eq!(payload["working"], true);
+    // What came isn't the model of the catalog.
+    let shown = mochid.shown().await;
+    let error = shown["error"].as_str().unwrap();
     assert!(
-        mochid
-            .ask("key", &[("key", "a\"\nurl = \"x")])
-            .await
-            .is_err()
+        error.starts_with("Can't download German and French: the file is damaged"),
+        "{error}"
     );
-    assert_eq!(scratch.read("curl"), None);
-    mochid.command("key", &[("key", " my-key ")]).await;
-    let state = mochid.state(|state| state["key"] == true).await;
-    assert_eq!(state["engine"], "DeepL");
-    assert_eq!(state["usage"], json!({ "count": 12, "limit": 1000 }));
-    assert!(!state.to_string().contains("my-key"));
-    let path = scratch.0.join("traducteur.key");
+    let folder = scratch.0.join("models/de-en");
+    assert_eq!(folder.read_dir().unwrap().count(), 0);
+    assert!(scratch.read("curl").unwrap().contains(" https://"));
+
+    scratch.write("offline", "");
     assert_eq!(
-        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
+        mochid.ask("text", &german).await,
+        Err("can't download German and French: (6) Could not resolve host".into())
     );
-    assert_eq!(
-        scratch.read("traducteur.key").unwrap(),
-        r#"{"key":"my-key","host":"https://api-free.deepl.com"}"#
-    );
-    assert_eq!(mochid.ask("forget-key", &[]).await, Ok(String::new()));
-    assert!(!path.exists());
+    assert_eq!(scratch.read("claude"), None);
 }
 
 #[tokio::test]
 async fn nothing_selected_and_too_much_say_so() {
     let scratch = Scratch::new("limits");
-    let settings = json!({ "max_characters": 500 });
-    let mut mochid = Mochid::start(&scratch, settings, stand_ins(&scratch.0)).await;
+    let mut mochid = Mochid::start(&scratch, json!({ "max_characters": 500 })).await;
     mochid.command("selection", &[]).await;
-    let (_, shown) = mochid.shown().await;
-    assert_eq!(shown.payload["error"], "No text is selected");
+    assert_eq!(mochid.shown().await["error"], "No text is selected");
     scratch.write("copied", &"é".repeat(501));
     mochid.command("clipboard", &[]).await;
-    let (_, shown) = mochid.shown().await;
     assert_eq!(
-        shown.payload["error"],
+        mochid.shown().await["error"],
         "This text has 501 characters, more than the 500 allowed by max_characters"
     );
-    assert_eq!(scratch.read("claude"), None);
+    assert_eq!(scratch.read("curl"), None);
 }
 
 #[tokio::test]
 async fn the_two_languages_trade_places_and_are_kept() {
     let scratch = Scratch::new("languages");
     scratch.languages("fr", "en-us");
-    let mut mochid = Mochid::start(&scratch, json!({}), stand_ins(&scratch.0)).await;
+    let mut mochid = Mochid::start(&scratch, json!({})).await;
     mochid.command("into", &[("language", "EN")]).await;
-    let state = mochid.state(|state| state["into"] == "en-us").await;
+    let state = mochid.state(|state| state["into"] == "en").await;
     assert_eq!(state["other"], "fr");
     assert_eq!(
         mochid.ask("other", &[("language", "de")]).await,
         Ok(String::new())
     );
     let kept = Store::new(scratch.0.clone()).pair();
-    assert_eq!((kept.into.as_str(), kept.other.as_str()), ("en-us", "de"));
+    assert_eq!((kept.into.as_str(), kept.other.as_str()), ("en", "de"));
     assert!(
         mochid
             .ask("into", &[("language", "klingon")])
@@ -403,45 +361,70 @@ async fn the_two_languages_trade_places_and_are_kept() {
 
 #[tokio::test]
 async fn closing_the_island_stops_the_work_and_the_page_keeps_its_text() {
-    let scratch = Scratch::new("stops");
-    let mut engines = stand_ins(&scratch.0);
-    engines.claude = script(&scratch.0, r#"sleep 1; echo late > "$0/late""#);
-    let mut mochid = Mochid::start(&scratch, json!({}), engines).await;
-    mochid.command("show", &[("text", "Hello")]).await;
-    let activity = loop {
-        if let FromPlugin::Present { id, spec } = mochid.read().await {
-            assert_eq!(spec.payload["working"], true);
-            break id;
-        }
-    };
-    mochid
-        .send(&ToPlugin::Ended {
-            activity,
-            reason: EndReason::Dismissed,
-        })
-        .await;
-    mochid.command("page", &[("text", "Typed")]).await;
-    let state = mochid.state(|state| state["page"]["working"] == true).await;
-    assert_eq!(state["page"]["source"], "Typed");
-    mochid.command("page", &[]).await;
-    let state = mochid
-        .state(|state| state["page"]["working"] == false)
-        .await;
-    assert_eq!(state["page"]["source"], "");
-    tokio::time::sleep(Duration::from_millis(1300)).await;
-    assert_eq!(scratch.read("late"), None);
+    for (name, settings) in [("stops", claude()), ("stops-download", json!({}))] {
+        let scratch = Scratch::new(name);
+        scratch.languages("fr", "en").write("slow", "");
+        let mut mochid = Mochid::start(&scratch, settings).await;
+        mochid.command("show", &[("text", "Hello world")]).await;
+        let (activity, _) = mochid.activity(|payload| payload["working"] == true).await;
+        mochid
+            .send(&ToPlugin::Ended {
+                activity,
+                reason: EndReason::Dismissed,
+            })
+            .await;
+        mochid.command("page", &[("text", "Typed")]).await;
+        let state = mochid.state(|state| state["page"]["working"] == true).await;
+        assert_eq!(state["page"]["source"], "Typed");
+        mochid.command("page", &[]).await;
+        let state = mochid
+            .state(|state| state["page"]["working"] == false)
+            .await;
+        assert_eq!(state["page"]["source"], "");
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        assert_eq!(scratch.read("late"), None);
+    }
 }
 
-/// DeepL itself refuses a made-up key, so the address, the header and the
-/// config curl reads are right. Run it with `cargo test -- --ignored`.
+/// Downloads four models, 120 MB in all, and translates with them. Run it with
+/// `cargo test -- --ignored`.
 #[tokio::test]
-#[ignore = "asks DeepL over the network"]
-async fn deepl_refuses_a_made_up_key() {
-    let refused = Engines::default()
-        .check_key("00000000-0000-0000-0000-000000000000:fx")
-        .await;
-    assert_eq!(
-        refused,
-        Err("DeepL refused this key: copy it again from your account".into())
-    );
+#[ignore = "downloads models over the network"]
+async fn the_models_translate_both_ways_and_through_english() {
+    let scratch = Scratch::new("models");
+    let firefox = Firefox::new(vec!["curl".into()], scratch.0.clone());
+    let said = std::sync::Mutex::new(Vec::new());
+    for (text, from, into) in [
+        ("Der Zug fährt um neun Uhr ab.", "de", "fr"),
+        (
+            "The train leaves at nine.\n\n-----\n\n`ls` costs 5 €",
+            "en",
+            "fr",
+        ),
+        ("明日の会議は中止です。木曜日に会いましょう。", "ja", "fr"),
+        ("Le train part à neuf heures.", "fr", "en"),
+    ] {
+        let request = Request {
+            text: text.into(),
+            from: None,
+            into: "fr".into(),
+            other: "en".into(),
+        };
+        let translation = firefox
+            .translate(&request, |step| said.lock().unwrap().push(step))
+            .await
+            .unwrap();
+        assert_eq!((&*translation.from, &*translation.into), (from, into));
+        let text = translation.text;
+        match (from, into) {
+            ("en", _) => assert!(text.contains("\n\n-----\n\n`ls`"), "{text}"),
+            (_, "en") => assert!(text.contains("train") && text.contains("nine"), "{text}"),
+            ("ja", _) => assert!(text.contains(". ") && text.contains("jeudi"), "{text}"),
+            _ => assert!(text.contains("train") && text.contains("neuf"), "{text}"),
+        }
+    }
+    // Once here, a model isn't asked for again.
+    let said = said.into_inner().unwrap();
+    assert!(said[0].starts_with("Downloading German and French, 0 of "));
+    assert!(said.last().unwrap().starts_with("Downloading French, "));
 }

@@ -1,17 +1,21 @@
 //! Translates the text selected in a window, or typed on the plugin's page in
 //! the control center.
 //!
-//! DeepL translates once the user gave a key, and Claude Code otherwise (see
-//! [`engines`]). Two languages are set: a text goes into the first, or into the
-//! second when it's already in the first, so one shortcut works both ways.
+//! The models of Firefox translate on this computer (see [`firefox`]), or Claude
+//! Code when the user prefers it. Two languages are set: a text goes into the
+//! first, or into the second when it's already in the first, so one shortcut
+//! works both ways.
 //!
 //! Texts stay in memory. They're never logged; the page's is in the published
 //! state, so it's still there when the control center opens again.
 
-mod engines;
+mod detect;
+mod firefox;
 mod languages;
+mod programs;
 mod store;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use mochi_sdk::{
@@ -19,9 +23,11 @@ use mochi_sdk::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::{AbortHandle, JoinSet};
 
-use crate::engines::{Engines, Fault, Key, Request, Translation, Usage};
+use crate::firefox::Firefox;
+use crate::programs::{Programs, Request, Translation};
 use crate::store::{Pair, Store};
 
 /// How long a translation stays on the island; the time stops while the pointer
@@ -31,17 +37,15 @@ const FAILED: Duration = Duration::from_secs(8);
 /// After its Copy button.
 const COPIED: Duration = Duration::from_millis(1500);
 const PAGE: &str = "traducteur/page";
-const KEYS: &str = "https://www.deepl.com/your-account/keys";
 
 fn main() -> std::process::ExitCode {
-    mochi_sdk::run(|ctx| run(ctx, Engines::default(), Store::home()))
+    mochi_sdk::run(|ctx| run(ctx, Programs::default(), Store::home(), store::models()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Choice {
-    Auto,
-    DeepL,
+    Firefox,
     Claude,
 }
 
@@ -56,23 +60,28 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            engine: Choice::Auto,
+            engine: Choice::Firefox,
             claude_model: "sonnet".into(),
             max_characters: 10_000,
         }
     }
 }
 
-async fn run(mut ctx: ModuleCtx, engines: Engines, store: Store) -> Result<(), mochi_sdk::Error> {
+async fn run(
+    mut ctx: ModuleCtx,
+    programs: Programs,
+    store: Store,
+    models: PathBuf,
+) -> Result<(), mochi_sdk::Error> {
+    let (steps, mut steps_made): (_, UnboundedReceiver<Step>) = unbounded_channel();
     let mut translator = Translator {
         settings: ctx.settings()?,
         pair: store.pair(),
-        key: store.key(),
-        engines,
+        from: None,
+        firefox: Firefox::new(programs.curl.clone(), models),
+        programs,
         store,
-        usage: None,
-        checking: false,
-        key_problem: None,
+        steps,
         work: JoinSet::new(),
         next: 0,
         island: Place::default(),
@@ -81,7 +90,6 @@ async fn run(mut ctx: ModuleCtx, engines: Engines, store: Store) -> Result<(), m
         last: Where::Page,
         published: Value::Null,
     };
-    translator.look_up_usage();
     translator.publish(&ctx);
     loop {
         tokio::select! {
@@ -97,6 +105,7 @@ async fn run(mut ctx: ModuleCtx, engines: Engines, store: Store) -> Result<(), m
                     translator.done(&ctx, done);
                 }
             }
+            Some(step) = steps_made.recv() => translator.step(&ctx, step),
         }
         translator.publish(&ctx);
     }
@@ -112,12 +121,15 @@ enum Where {
 #[derive(Default)]
 struct Place {
     job: Option<(u64, AbortHandle)>,
+    /// What the job is doing, when it isn't translating yet.
+    step: Option<String>,
     source: String,
     result: Option<Result<Outcome, String>>,
 }
 
 impl Place {
     fn stop(&mut self) {
+        self.step = None;
         if let Some((_, job)) = self.job.take() {
             job.abort();
         }
@@ -128,14 +140,13 @@ impl Place {
 struct Outcome {
     source: String,
     translation: Translation,
-    /// Why it wasn't DeepL that translated, when it should have.
-    note: Option<String>,
 }
+
+/// How far a job is with a download.
+struct Step(Where, u64, String);
 
 enum Done {
     Translated(Where, u64, Result<Outcome, String>),
-    Key(ModuleCommand, Result<(Key, Usage), String>),
-    Usage(Result<Usage, Fault>),
     Copied(ModuleCommand, Where, Result<(), String>),
 }
 
@@ -150,14 +161,13 @@ enum Source {
 
 struct Translator {
     settings: Settings,
-    engines: Engines,
+    programs: Programs,
+    firefox: Firefox,
     store: Store,
     pair: Pair,
-    key: Option<Key>,
-    usage: Option<Usage>,
-    /// Asking DeepL about a new key.
-    checking: bool,
-    key_problem: Option<String>,
+    /// The language of the page's text, when the user set it.
+    from: Option<String>,
+    steps: UnboundedSender<Step>,
     work: JoinSet<Done>,
     next: u64,
     island: Place,
@@ -190,7 +200,7 @@ impl Translator {
                 Ok(())
             }
             "text" => {
-                let work = self.translate(Source::Given(text("text")));
+                let work = self.translate(Source::Given(text("text")), None, |_| {});
                 tokio::spawn(async move {
                     command.answer(work.await.map(|outcome| outcome.translation.text));
                 });
@@ -208,20 +218,9 @@ impl Translator {
                 self.hide(ctx);
                 Ok(())
             }
+            "from" => self.set_from(&text("language")),
             "into" => self.set_language(&text("language"), true),
             "other" => self.set_language(&text("language"), false),
-            "key" => return self.check_key(command),
-            "forget-key" => {
-                self.usage = None;
-                self.key_problem = None;
-                self.key = None;
-                self.store.keep_key(None)
-            }
-            "get-key" => {
-                let engines = self.engines.clone();
-                tokio::spawn(async move { command.reply(engines.open(KEYS).await) });
-                return;
-            }
             "status" => return command.answer(Ok(self.status())),
             other => Err(format!("traducteur has no action {other}")),
         };
@@ -244,38 +243,14 @@ impl Translator {
                     return;
                 }
                 shown.job = None;
+                shown.step = None;
                 if let Err(problem) = &result {
                     eprintln!("{problem}");
                 }
-                let deepl = matches!(&result, Ok(outcome)
-                    if outcome.translation.engine == "DeepL" || outcome.note.is_some());
                 shown.result = Some(result);
                 self.last = place;
                 if place == Where::Island {
                     self.present(ctx, false);
-                }
-                if deepl {
-                    self.look_up_usage();
-                }
-            }
-            Done::Key(command, result) => {
-                self.checking = false;
-                let kept = result.and_then(|(key, usage)| {
-                    self.store.keep_key(Some(&key))?;
-                    self.key = Some(key);
-                    self.usage = Some(usage);
-                    Ok(())
-                });
-                self.key_problem = kept.as_ref().err().map(|problem| sentence(problem));
-                command.reply(kept);
-            }
-            // Only the number on the page needs it: the next translation says
-            // what's wrong.
-            Done::Usage(usage) => {
-                if self.key.is_some()
-                    && let Ok(usage) = usage
-                {
-                    self.usage = Some(usage);
                 }
             }
             Done::Copied(command, place, result) => {
@@ -287,20 +262,40 @@ impl Translator {
         }
     }
 
-    /// The work of translating, without where it shows.
+    /// A download went on.
+    fn step(&mut self, ctx: &ModuleCtx, Step(place, job, step): Step) {
+        let shown = match place {
+            Where::Island => &mut self.island,
+            Where::Page => &mut self.page,
+        };
+        if shown
+            .job
+            .as_ref()
+            .is_some_and(|(current, _)| *current == job)
+        {
+            shown.step = Some(step);
+            if place == Where::Island {
+                self.present(ctx, false);
+            }
+        }
+    }
+
+    /// The work of translating, without where it shows. `say` hears how far a
+    /// download is.
     fn translate(
         &self,
         source: Source,
+        from: Option<String>,
+        say: impl Fn(String) + Send + Sync + 'static,
     ) -> impl Future<Output = Result<Outcome, String>> + Send + 'static {
-        let engines = self.engines.clone();
+        let programs = self.programs.clone();
+        let firefox = self.firefox.clone();
         let settings = self.settings.clone();
         let pair = self.pair.clone();
-        let key = self.key.clone();
-        let spent = self.spent();
         async move {
             let text = match source {
                 Source::Given(text) => text,
-                Source::Pasted { primary } => engines.paste(primary).await?,
+                Source::Pasted { primary } => programs.paste(primary).await?,
             };
             let text = text.trim().to_owned();
             if text.is_empty() {
@@ -315,14 +310,20 @@ impl Translator {
             }
             let request = Request {
                 text,
+                from,
                 into: pair.into,
                 other: pair.other,
             };
-            let (translation, note) = engine(&engines, &settings, key, spent, &request).await?;
+            let translation = match settings.engine {
+                Choice::Firefox => firefox.translate(&request, say).await?,
+                Choice::Claude => {
+                    let model = &settings.claude_model;
+                    programs.with_claude(model, &request).await?
+                }
+            };
             Ok(Outcome {
                 source: request.text,
                 translation,
-                note,
             })
         }
     }
@@ -330,7 +331,14 @@ impl Translator {
     fn start(&mut self, place: Where, source: Source) {
         self.next += 1;
         let job = self.next;
-        let work = self.translate(source);
+        let from = match place {
+            Where::Island => None,
+            Where::Page => self.from.clone(),
+        };
+        let steps = self.steps.clone();
+        let work = self.translate(source, from, move |step| {
+            let _ = steps.send(Step(place, job, step));
+        });
         let task = self
             .work
             .spawn(async move { Done::Translated(place, job, work.await) });
@@ -354,6 +362,7 @@ impl Translator {
         if text.trim().is_empty() {
             self.page.stop();
             self.page = Place::default();
+            self.from = None;
             return;
         }
         self.start(Where::Page, Source::Given(text.clone()));
@@ -363,6 +372,7 @@ impl Translator {
     fn present(&mut self, ctx: &ModuleCtx, copied: bool) {
         let mut payload = result(self.island.result.as_ref());
         payload["working"] = json!(self.island.job.is_some());
+        payload["step"] = json!(self.island.step);
         payload["copied"] = json!(copied);
         let mut spec = ActivitySpec::new("Result")
             .key("result")
@@ -401,6 +411,7 @@ impl Translator {
         self.page.stop();
         self.page.source = outcome.source.clone();
         self.page.result = self.island.result.clone();
+        self.from = None;
         self.last = Where::Page;
         self.hide(ctx);
         // The page opens on what's published.
@@ -424,20 +435,28 @@ impl Translator {
         };
         let text = outcome.translation.text.clone();
         let call = ctx.call("clipboard", "copy-text", &[&text]);
-        let engines = self.engines.clone();
+        let programs = self.programs.clone();
         self.work.spawn(async move {
             let copied = match call.await {
                 Ok(()) => Ok(()),
-                Err(CallError::NotEnabled(_)) => engines.copy(text).await,
+                Err(CallError::NotEnabled(_)) => programs.copy(text).await,
                 Err(error) => Err(format!("the clipboard module couldn't copy: {error}")),
             };
             Done::Copied(command, place, copied)
         });
     }
 
+    /// Sets the language of the page's text, or with no code has it detected.
+    fn set_from(&mut self, code: &str) -> Result<(), String> {
+        self.from = match code {
+            "" => None,
+            code => Some(known(code)?.to_owned()),
+        };
+        Ok(())
+    }
+
     fn set_language(&mut self, code: &str, into: bool) -> Result<(), String> {
-        let code = languages::known(code)
-            .ok_or_else(|| format!("no language has the code {code}: see `status`"))?;
+        let code = known(code)?;
         let Pair {
             into: first,
             other: second,
@@ -455,49 +474,24 @@ impl Translator {
         self.store.keep_pair(&self.pair)
     }
 
-    fn check_key(&mut self, command: ModuleCommand) {
-        let key = command.args.str("key").unwrap_or_default().to_owned();
-        let engines = self.engines.clone();
-        self.checking = true;
-        self.key_problem = None;
-        self.work.spawn(async move {
-            let result = engines.check_key(&key).await;
-            Done::Key(command, result)
-        });
+    /// Why nobody can translate, or nothing when all is well.
+    fn problem(&self) -> Option<&'static str> {
+        (self.settings.engine == Choice::Claude && !self.programs.has_claude())
+            .then_some("Claude Code isn't installed")
     }
 
-    fn look_up_usage(&mut self) {
-        let Some(key) = self.key.clone() else {
-            return;
-        };
-        let engines = self.engines.clone();
-        self.work
-            .spawn(async move { Done::Usage(engines.usage(&key).await) });
-    }
-
-    /// Whether DeepL said the plan has no characters left.
-    fn spent(&self) -> bool {
-        self.usage.is_some_and(|usage| usage.count >= usage.limit)
-    }
-
-    /// Who translates next, or why nobody can.
-    fn who(&self) -> Result<&'static str, String> {
-        let deepl = self.key.is_some();
+    /// Where the next translation is made, as the end of a sentence.
+    fn engine(&self) -> &'static str {
         match self.settings.engine {
-            Choice::Auto if deepl && !self.spent() => Ok("DeepL"),
-            Choice::Auto if self.engines.has_claude() => Ok("Claude"),
-            Choice::DeepL if deepl => Ok("DeepL"),
-            Choice::Claude if self.engines.has_claude() => Ok("Claude"),
-            Choice::Claude => Err("Claude Code isn't installed".into()),
-            Choice::Auto if deepl => Err("your DeepL plan has no characters left".into()),
-            Choice::Auto | Choice::DeepL => Err("add your DeepL key to translate".into()),
+            Choice::Firefox => "on this computer",
+            Choice::Claude => "with Claude",
         }
     }
 
     fn status(&self) -> String {
-        let mut lines = vec![match self.who() {
-            Ok(engine) => format!("ready, translates with {engine}"),
-            Err(problem) => format!("can't translate: {problem}"),
+        let mut lines = vec![match self.problem() {
+            None => format!("ready, translates {}", self.engine()),
+            Some(problem) => format!("can't translate: {problem}"),
         }];
         lines.push(format!(
             "into {} ({}), or {} ({}) when it's already {}",
@@ -507,15 +501,8 @@ impl Translator {
             self.pair.other,
             languages::spoken(&self.pair.into),
         ));
-        lines.push(match (&self.key, self.usage) {
-            (None, _) => "DeepL key: none".to_owned(),
-            (Some(_), None) => "DeepL key: kept".to_owned(),
-            (Some(_), Some(usage)) => format!(
-                "DeepL key: kept, {} of {} characters used",
-                usage.count, usage.limit
-            ),
-        });
-        let missing = self.engines.missing();
+        lines.push(format!("models: {}", self.firefox.kept()));
+        let missing = self.programs.missing();
         lines.push(if missing.is_empty() {
             "missing programs: none".to_owned()
         } else {
@@ -527,10 +514,6 @@ impl Translator {
     }
 
     fn publish(&mut self, ctx: &ModuleCtx) {
-        let (engine, problem) = match self.who() {
-            Ok(engine) => (engine, None),
-            Err(problem) => ("", Some(sentence(&problem))),
-        };
         let available: Vec<Value> = languages::LANGUAGES
             .iter()
             .map(|(code, title)| json!({ "code": code, "title": title }))
@@ -538,13 +521,12 @@ impl Translator {
         let mut page = result(self.page.result.as_ref());
         page["source"] = json!(self.page.source);
         page["working"] = json!(self.page.job.is_some());
+        page["step"] = json!(self.page.step);
         let state = json!({
-            "engine": engine,
-            "problem": problem,
-            "key": self.key.is_some(),
-            "checking": self.checking,
-            "key_problem": self.key_problem,
-            "usage": self.usage.map(|usage| json!({ "count": usage.count, "limit": usage.limit })),
+            "engine": self.engine(),
+            "problem": self.problem(),
+            "from": self.from.as_deref().unwrap_or_default(),
+            "from_title": self.from.as_deref().map(languages::title),
             "into": self.pair.into,
             "into_title": languages::title(&self.pair.into),
             "into_spoken": languages::spoken(&self.pair.into),
@@ -561,35 +543,8 @@ impl Translator {
     }
 }
 
-/// Translates with the engine the settings choose. `auto` starts with DeepL when
-/// there is a key, and goes to Claude Code when the trouble is DeepL's own.
-async fn engine(
-    engines: &Engines,
-    settings: &Settings,
-    key: Option<Key>,
-    spent: bool,
-    request: &Request,
-) -> Result<(Translation, Option<String>), String> {
-    let model = &settings.claude_model;
-    let claude = match settings.engine {
-        Choice::Auto => engines.has_claude(),
-        Choice::DeepL => false,
-        Choice::Claude => {
-            return Ok((engines.with_claude(model, request).await?, None));
-        }
-    };
-    let note = match key {
-        None if claude => None,
-        None => return Err("add your DeepL key in the control center".into()),
-        Some(_) if spent && claude => Some("your DeepL plan has no characters left".to_owned()),
-        Some(key) => match engines.with_deepl(&key, request).await {
-            Ok(translation) => return Ok((translation, None)),
-            Err(Fault::Mine(why)) if claude => Some(why),
-            Err(fault) => return Err(fault.message()),
-        },
-    };
-    let translation = engines.with_claude(model, request).await?;
-    Ok((translation, note.map(|why| sentence(&why))))
+fn known(code: &str) -> Result<&'static str, String> {
+    languages::known(code).ok_or_else(|| format!("no language has the code {code}: see `status`"))
 }
 
 /// A translation as the views get it.
@@ -614,7 +569,6 @@ fn result(result: Option<&Result<Outcome, String>>) -> Value {
                 "from": from,
                 "into": languages::title(into),
                 "engine": engine,
-                "note": outcome.note,
             })
         }
     }

@@ -1,7 +1,7 @@
 import QtQuick
 import qs.island
 
-// The control center card: the two languages and who translates, and a button
+// The control center card: the two languages and where it translates, and a button
 // that closes the control center and translates what is selected behind it. A
 // click elsewhere opens the page.
 Item {
@@ -17,7 +17,7 @@ Item {
         anchors.right: translate.left
         anchors.rightMargin: Theme.spaceSmall
         anchors.verticalCenter: parent.verticalCenter
-        text: root.problem || (root.payload ? `${root.payload.into_spoken} ⇄ ${root.payload.other_spoken}\nwith ${root.payload.engine}` : "")
+        text: root.problem || (root.payload ? `${root.payload.into_spoken} ⇄ ${root.payload.other_spoken}\n${root.payload.engine}` : "")
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         elide: Text.ElideRight

@@ -1,14 +1,13 @@
 # Traducteur: `mochi ipc traducteur selection` translates the text you have
 # selected, and its page in the control center translates what you type. The
-# languages and the DeepL key are set on that page.
+# languages are set on that page.
 [module.traducteur]
-# Who translates. auto is DeepL once it has your key, and Claude Code without
-# one, when DeepL's characters are used up, or for a language DeepL refuses.
-# deepl and claude use only that one.
-# engine = "auto"
+# Who translates. firefox runs the models of Firefox on this computer: it's free
+# and your texts stay here. claude sends them to Claude Code, which needs a paid
+# plan and writes better, most of all for slang.
+# engine = "firefox"
 # The model Claude Code translates with. haiku uses less of your plan, takes as
 # long, and now and then gives a text back untranslated.
 # claude_model = "sonnet"
-# The longest text it takes, in characters. A key pressed on a whole page
-# selected by mistake won't use up your DeepL plan.
+# The longest text it takes, in characters.
 # max_characters = 10000

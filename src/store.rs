@@ -1,6 +1,5 @@
 //! What outlives a restart: the two languages, in `traducteur.json` in
-//! `$XDG_STATE_HOME/mochi`, and the DeepL key next to it in `traducteur.key`,
-//! which only this user can read.
+//! `$XDG_STATE_HOME/mochi`, and the models, in `$XDG_DATA_HOME/traducteur`.
 
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -9,7 +8,6 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::engines::Key;
 use crate::languages;
 
 #[derive(Debug, Clone)]
@@ -30,13 +28,7 @@ impl Store {
 
     /// `~/.local/state/mochi`, where Mochi keeps its own.
     pub fn home() -> Self {
-        let state = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| {
-                PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
-            });
-        Self::new(state.join("mochi"))
+        Self::new(folder("XDG_STATE_HOME", ".local/state").join("mochi"))
     }
 
     pub fn pair(&self) -> Pair {
@@ -60,24 +52,19 @@ impl Store {
     pub fn keep_pair(&self, pair: &Pair) -> Result<(), String> {
         write(&self.dir.join("traducteur.json"), pair)
     }
+}
 
-    pub fn key(&self) -> Option<Key> {
-        read(&self.dir.join("traducteur.key"))
-    }
+/// Where the models go: `~/.local/share/traducteur`.
+pub fn models() -> PathBuf {
+    folder("XDG_DATA_HOME", ".local/share").join("traducteur")
+}
 
-    /// Keeps the key, or with `None` deletes it.
-    pub fn keep_key(&self, key: Option<&Key>) -> Result<(), String> {
-        let path = self.dir.join("traducteur.key");
-        match key {
-            Some(key) => write(&path, key),
-            None => match std::fs::remove_file(&path) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    Err(format!("cannot delete {}: {error}", path.display()))
-                }
-                _ => Ok(()),
-            },
-        }
-    }
+/// The folder a variable names, or the usual one in the home.
+fn folder(variable: &str, usual: &str) -> PathBuf {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(usual))
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {

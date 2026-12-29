@@ -1,36 +1,42 @@
 # Traducteur
 
-Select a text in any window, press a key, and its translation shows on the island. A page in the control center translates what you type. DeepL translates once you give it your API key, and Claude Code does until then. A plugin for [Mochi](https://github.com/DavidutzDev/mochi).
+Select a text in any window, press a key, and its translation shows on the island. A page in the control center translates what you type. It's free, needs no account or key, and your texts stay on your computer: the translation models of Firefox do the work there. A plugin for [Mochi](https://github.com/DavidutzDev/mochi).
 
 Created by [Xonex5](https://github.com/Xonex5).
 
 ## Features
 
 - `mochi ipc traducteur selection` translates the text selected in the window you're in. The island shows the translation for 20 seconds, with a Copy button and an Edit button that opens it on the page. The time stops while the pointer is on it.
+- 58 languages, in any combination. The plugin detects the one a text is in.
 - It works both ways. You set two languages: a text goes into the first, or into the second when it's already in the first.
-- The page in the control center: type on the left and press Enter, the translation shows on the right. Shift+Enter starts a new line. The languages and the DeepL key are set there too.
+- The page in the control center: type on the left and press Enter, the translation shows on the right. Shift+Enter starts a new line. The languages are set there too, with the one your text is in when it was detected wrong.
 - A Traducteur card in the control center, with a button that translates the selection.
 - With [Text copier](https://github.com/Xonex5/mochi-text-copier), the notice that says what was copied gets a Translate button, for text in pictures and videos.
 
-## Who translates
+## How it translates
 
-DeepL needs an API key from your account: make one at [deepl.com/your-account/keys](https://www.deepl.com/your-account/keys), then paste it on the page under **Add a DeepL key**. The plugin checks it with DeepL before keeping it, and the page shows how many characters of your plan are used.
+[`fxtranslate`](https://crates.io/crates/fxtranslate) runs the models that Firefox translates pages with. They don't need a graphics card. On a Core i5-9400F, a 2019 desktop processor, a sentence takes 0.1 seconds and a text of 9,000 characters takes 4.
 
-Without a key, or when DeepL refuses the key, the language or has no characters left for you, the plugin runs `claude -p` if [Claude Code](https://claude.com/claude-code) is installed. It counts toward your Claude plan. A translation takes about 2 seconds, and twice that for a text already in your first language, since it has to be asked again. Under the translation, a line says why it wasn't DeepL.
+There is one model from each language into English and one back, so German into French goes through English. The plugin downloads a model the first time a text needs it, 12 to 45 MB each, and the island says how far the download is. After that it works without a network. The models are in `~/.local/share/traducteur`, about 35 MB each, and `mochi ipc traducteur status` lists them. Delete a folder there to get its space back.
 
-The `engine` setting keeps it to only one of them.
+[`models/catalog.tsv`](models/catalog.tsv) fixes the version of every model, with the SHA-256 the plugin checks before it uses one.
 
 ## What leaves your computer
 
-The text you translate goes to DeepL, or to Anthropic with Claude Code. Nothing goes before you ask, and typing on the page sends nothing until you press Enter. Languages picked on the page translate its text again.
+Nothing you translate. The only requests are the downloads of the models, which tell the server the languages you use.
 
-The key is in `~/.local/state/mochi/traducteur.key`, which only your user can read. The plugin never logs or saves the texts. The page's last text stays in memory until Mochi restarts, or until you clear it.
+The plugin never logs or saves the texts. The page's last text stays in memory until Mochi restarts, or until you clear it.
+
+## With Claude Code instead
+
+The models are good at plain sentences and poor at slang and wordplay. If you have [Claude Code](https://claude.com/claude-code) and a paid plan, `engine = "claude"` has it translate. Your texts then go to Anthropic and count toward your plan, and a translation takes 2 seconds, or 4 for a text already in your first language.
 
 ## Requirements
 
-- `curl` for DeepL, or Claude Code with a signed-in account.
-- `wl-paste` to read the selection, and `xdg-open` for the link to your keys.
+- `curl` to download the models.
+- `wl-paste` to read the selection.
 - The clipboard module, or `wl-copy` when that module is off.
+- To build it, Rust and a C++17 compiler. Without that compiler the plugin still builds, and translates more slowly.
 
 ## Installation
 
@@ -69,38 +75,48 @@ mochi ipc traducteur text Good day    # print the translation instead
 mochi ipc traducteur copy             # copy the last translation
 mochi ipc traducteur cancel           # stop, and close the translation on the island
 mochi ipc traducteur into fr          # the first language
-mochi ipc traducteur other en-US      # the one for texts already in the first
-mochi ipc traducteur status           # who translates, the languages, what is missing
+mochi ipc traducteur other en         # the one for texts already in the first
+mochi ipc traducteur status           # the languages, the models here, what is missing
 ```
 
-`status` lists the language codes. The views use the others: `start`, `page`, `expand`, `key`, `forget-key` and `get-key`. Give the key on the page rather than with `mochi ipc traducteur key`, which would leave it in your shell's history.
+`status` lists the language codes. The views use the others: `start`, `page`, `expand` and `from`.
 
 ## Settings
 
 ```toml
 [module.traducteur]
-# Who translates. auto is DeepL once it has your key, and Claude Code without
-# one, when DeepL's characters are used up, or for a language DeepL refuses.
-# deepl and claude use only that one.
-# engine = "auto"
+# Who translates. firefox runs the models of Firefox on this computer: it's free
+# and your texts stay here. claude sends them to Claude Code, which needs a paid
+# plan and writes better, most of all for slang.
+# engine = "firefox"
 # The model Claude Code translates with. haiku uses less of your plan, takes as
 # long, and now and then gives a text back untranslated.
 # claude_model = "sonnet"
-# The longest text it takes, in characters. A key pressed on a whole page
-# selected by mistake won't use up your DeepL plan.
+# The longest text it takes, in characters.
 # max_characters = 10000
 ```
 
 ## Limits
 
-- DeepL says what language a text is in only along with its translation. A text already in your first language goes to it twice, and counts twice.
-- Of 69 test translations with Claude Code, haiku gave 2 back untranslated, and sonnet none.
+- A word or two is often not enough to detect a language, and neighbours like Slovak and Czech or Malay and Indonesian get mixed up. In a test on 100 real sentences in each language, it was right 98% of the time for 12 large ones, like German and Arabic, and 84% for all of them. Your two languages count for more, and the page has a From button.
+- Between two languages other than English, a word with two meanings in English can take the wrong one: German "frei" for a room came out as French "gratuite".
 - A few programs don't share their selection. Copy the text there, then use `clipboard`.
 
 ## Tests
 
-`cargo test` runs without a network, with stand-ins for every program. This one asks DeepL about a made-up key and expects it refused:
+`cargo test` runs without a network, with stand-ins for every program. This one downloads four models, 120 MB, and translates with them:
 
 ```sh
-cargo test -- --ignored
+cargo test --release -- --ignored
 ```
+
+`models/update.py` writes the catalog again from Firefox's current list.
+
+## Licences
+
+The plugin is under the [MIT licence](LICENSE). What it uses has its own:
+
+- The translation models, by Mozilla and the [Bergamot project](https://browser.mt), are under the [MPL 2.0](https://www.mozilla.org/MPL/2.0/), as is `fxtranslate`.
+- `models/lid.176.ftz`, the [language identification model](https://fasttext.cc/docs/en/language-identification.html) of fastText, is under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+
+This plugin isn't made or endorsed by Mozilla.

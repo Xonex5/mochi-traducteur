@@ -1,9 +1,9 @@
 import QtQuick
 import qs.island
 
-// A translation on the island: the languages and who translated, the text, and
-// buttons to copy it or open it on the page. It says "Translating…" before, and
-// what went wrong when there's no translation.
+// A translation on the island: the languages and where it was made, the text, and
+// buttons to copy it or open it on the page. Before, it says how far a download
+// is or "Translating…", and what went wrong when there's no translation.
 Item {
     id: root
 
@@ -41,7 +41,7 @@ Item {
         Text {
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, 520)
-            text: root.error || "Translating…"
+            text: root.error || (root.payload.step ?? "Translating…")
             textFormat: Text.PlainText
             elide: Text.ElideRight
             maximumLineCount: 1
@@ -129,18 +129,6 @@ Item {
                 font.pixelSize: Theme.textBody
                 font.family: Theme.fontFamily
             }
-        }
-
-        // Why it wasn't DeepL.
-        Text {
-            width: parent.width
-            visible: text !== ""
-            text: root.payload.note ?? ""
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            color: Theme.muted
-            font.pixelSize: Theme.textCaption
-            font.family: Theme.fontFamily
         }
     }
 }

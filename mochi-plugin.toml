@@ -1,18 +1,18 @@
-# Translates the selection, or what you type in the control center, with DeepL
-# or Claude Code.
+# Translates the selection, or what you type in the control center, on this
+# computer with the models of Firefox.
 
 [plugin]
 id = "traducteur"
 name = "Traducteur"
-version = "0.1.0"
-description = "Translate the text you selected or typed, with DeepL or Claude Code"
+version = "0.2.0"
+description = "Translate the text you selected or typed, for free and on your own computer"
 authors = ["Xonex5"]
 api = 1
 
 [backend]
 exec = "bin/traducteur"
 build = "cargo build --release --locked --target-dir target && install -Dm755 target/release/traducteur bin/traducteur"
-needs = ["curl", "wl-paste", "xdg-open"]
+needs = ["curl", "wl-paste"]
 
 [[actions]]
 name = "selection"
@@ -59,29 +59,21 @@ description = "Stop translating, and close the translation on the island"
 [[actions]]
 name = "into"
 description = "Set the language to translate into"
-args = [{ name = "language", description = "Its code, like fr, en-US or pt-BR" }]
+args = [{ name = "language", description = "Its code, like fr or zh-hant" }]
 
 [[actions]]
 name = "other"
 description = "Set the language for text that is already in the first one"
-args = [{ name = "language", description = "Its code, like fr, en-US or pt-BR" }]
+args = [{ name = "language", description = "Its code, like fr or zh-hant" }]
 
 [[actions]]
-name = "key"
-description = "Check a DeepL API key and keep it; the page sends this"
-args = [{ name = "key", description = "The key, from deepl.com/your-account/keys" }]
-
-[[actions]]
-name = "forget-key"
-description = "Delete the DeepL key kept here"
-
-[[actions]]
-name = "get-key"
-description = "Open DeepL's page with your API keys"
+name = "from"
+description = "Set the language of the text on the page; the page sends this"
+args = [{ name = "language", description = "Its code, or nothing to detect it", optional = true }]
 
 [[actions]]
 name = "status"
-description = "Print who translates, the languages, and what is missing"
+description = "Print the languages, the models on this computer, and what is missing"
 
 [[contributions]]
 target = "control-center"
@@ -103,7 +95,7 @@ icon = "translate"
 order = 47
 
 [settings.engine]
-choices = ["auto", "deepl", "claude"]
+choices = ["firefox", "claude"]
 
 [settings.max_characters]
 min = 500
