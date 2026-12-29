@@ -9,7 +9,7 @@ Created by [Xonex5](https://github.com/Xonex5).
 - `mochi ipc traducteur selection` translates the text selected in the window you're in. The island shows the translation for 20 seconds, with a Copy button and an Edit button that opens it on the page. The time stops while the pointer is on it.
 - 58 languages, in any combination. The plugin detects the one a text is in.
 - It works both ways. You set two languages: a text goes into the first, or into the second when it's already in the first.
-- The page in the control center: type on the left and press Enter, the translation shows on the right. Shift+Enter starts a new line. The languages are set there too, with the one your text is in when it was detected wrong.
+- The page in the control center: type on the left and press Enter, the translation shows on the right. Shift+Enter starts a new line. The languages are set there too, with the one your text is in when it was detected wrong. The list has a search that takes a language's name in English, its own name or its code: `German`, `Deutsch` or `de`.
 - A Traducteur card in the control center, with a button that translates the selection.
 - With [Text copier](https://github.com/Xonex5/mochi-text-copier), the notice that says what was copied gets a Translate button, for text in pictures and videos.
 
@@ -40,11 +40,11 @@ The models are good at plain sentences and poor at slang and wordplay. If you ha
 
 ## Installation
 
-Put the plugin in your Mochi plugins directory, as `~/.config/mochi/plugins/traducteur`, and list it in `~/.config/mochi/plugins.toml`:
+List the plugin in `~/.config/mochi/plugins.toml`:
 
 ```toml
 [plugins.traducteur]
-source = "path:plugins/traducteur"
+source = "git:github.com/Xonex5/mochi-traducteur"
 ```
 
 In `~/.config/mochi/config.toml`, add `"traducteur"` to `modules`. The settings panel keeps its own copy of `modules` in `~/.config/mochi/changes.toml`: when that file has one, turn the plugin on in the panel instead. Then build and load it:

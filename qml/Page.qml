@@ -5,7 +5,8 @@ import qs.island
 
 // The control center page: what you type on the left, its translation on the
 // right. Enter translates, Shift+Enter starts a new line. The languages are
-// buttons above that open the list.
+// buttons above that open the list, where typing searches, the arrows move,
+// Enter picks and Escape goes back.
 Item {
     id: root
 
@@ -17,7 +18,7 @@ Item {
     property string view: "text"
     // The translation is of this text; the one typed since isn't translated.
     readonly property bool fresh: page.text !== undefined && edit.text.trim() === (page.source ?? "").trim()
-    readonly property int bodyHeight: 280
+    readonly property int bodyHeight: 300
     readonly property var choices: {
         const languages = payload?.available ?? [];
         return view === "from" ? [{
@@ -25,6 +26,30 @@ Item {
                 title: "Detect it"
             }, ...languages] : languages;
     }
+    readonly property string query: plain(search.text.trim())
+    // One that is what's typed comes first, like "es" for Spanish, then the ones
+    // that start with it.
+    readonly property var found: {
+        if (query === "")
+            return choices;
+        const exact = [];
+        const starts = [];
+        const others = [];
+        for (const choice of choices) {
+            const names = [plain(choice.title), plain(choice.code), plain(own(choice.code))];
+            if (names.includes(query))
+                exact.push(choice);
+            else if (names.some(name => name.startsWith(query)))
+                starts.push(choice);
+            else if (names.some(name => name.includes(query)))
+                others.push(choice);
+        }
+        return [...exact, ...starts, ...others];
+    }
+    // The one Enter picks, or -1 when nothing is typed.
+    property int marked: -1
+
+    onFoundChanged: marked = query === "" || found.length === 0 ? -1 : 0
 
     implicitWidth: 720
     implicitHeight: head.height + Theme.spaceMedium + bodyHeight + Theme.spaceMedium + foot.height
@@ -41,7 +66,22 @@ Item {
 
     function show(view: string): void {
         root.view = root.view === view ? "text" : view;
-        Qt.callLater(() => edit.forceActiveFocus());
+        search.text = "";
+        Qt.callLater(() => (root.view === "text" ? edit : search).forceActiveFocus());
+    }
+
+    // Without capitals and accents, so "francais" finds "français".
+    function plain(name: string): string {
+        return name.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    }
+
+    // A language's name for itself, like "Deutsch". The scripts of Chinese have
+    // a capital there.
+    function own(code: string): string {
+        if (code === "")
+            return "";
+        const [language, script] = code.split("-");
+        return Qt.locale(script ? `${language}_${script[0].toUpperCase()}${script.slice(1)}` : language).nativeLanguageName;
     }
 
     function pick(code: string): void {
@@ -228,31 +268,96 @@ Item {
         }
     }
 
-    // The languages, for "from", "into" or "other".
+    // The languages, for "from", "into" or "other", with a search.
+    Rectangle {
+        id: field
+
+        anchors.top: body.top
+        width: parent.width
+        height: Theme.controlHeight
+        visible: root.view !== "text"
+        radius: height / 2
+        color: Theme.surface
+
+        Symbol {
+            id: magnifier
+
+            x: Theme.spaceMedium
+            anchors.verticalCenter: parent.verticalCenter
+            name: "search"
+            size: 14
+            color: Theme.muted
+        }
+
+        TextInput {
+            id: search
+
+            anchors.left: magnifier.right
+            anchors.leftMargin: Theme.spaceSmall
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.spaceMedium
+            anchors.verticalCenter: parent.verticalCenter
+            color: Theme.foreground
+            selectionColor: Theme.accent
+            font.pixelSize: Theme.textBody
+            font.family: Theme.fontFamily
+            clip: true
+            onAccepted: {
+                if (root.marked >= 0)
+                    root.pick(root.found[root.marked].code);
+            }
+            Keys.onDownPressed: root.marked = Math.min(root.marked + 1, root.found.length - 1)
+            Keys.onUpPressed: root.marked = Math.max(root.marked - 1, 0)
+            Keys.onEscapePressed: root.show("text")
+
+            Text {
+                visible: search.text === ""
+                text: "Search a language"
+                color: Theme.muted
+                font: search.font
+            }
+        }
+    }
+
+    Text {
+        anchors.horizontalCenter: grid.horizontalCenter
+        y: grid.y + Theme.spaceSmall
+        visible: field.visible && root.found.length === 0
+        text: "No language by that name"
+        color: Theme.muted
+        font.pixelSize: Theme.textBody
+        font.family: Theme.fontFamily
+    }
+
     Grid {
         id: grid
 
-        readonly property int perColumn: Math.ceil(root.choices.length / columns)
+        // As many as the whole list needs, so typing moves nothing around.
+        readonly property int perColumn: Math.max(1, Math.ceil(root.choices.length / columns))
 
-        anchors.fill: body
-        visible: root.view !== "text"
+        anchors.top: field.bottom
+        anchors.topMargin: Theme.spaceSmall
+        anchors.bottom: body.bottom
+        width: parent.width
+        visible: field.visible
         columns: 5
         flow: Grid.TopToBottom
         rows: perColumn
 
         Repeater {
-            model: grid.visible ? root.choices : []
+            model: grid.visible ? root.found : []
 
             Rectangle {
                 id: choice
 
                 required property var modelData
+                required property int index
                 readonly property bool current: modelData.code === root.payload?.[root.view]
 
                 width: grid.width / grid.columns
                 height: grid.height / grid.perColumn
                 radius: Theme.radiusControl
-                color: area.containsMouse ? Theme.highlight : current ? Theme.raised : "transparent"
+                color: area.containsMouse || index === root.marked ? Theme.highlight : current ? Theme.raised : "transparent"
 
                 Text {
                     anchors.left: parent.left
