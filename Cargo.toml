@@ -1,6 +1,6 @@
 [package]
 name = "mochi-plugin-traducteur"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -21,7 +21,7 @@ fxtranslate = { version = "0.5.1", default-features = false, features = [
 # Gives memory back after a translation.
 libc = "0.2"
 # The SDK of the Mochi release installed here. Protocol API 1, as every 0.x.
-mochi-sdk = { git = "https://github.com/DavidutzDev/mochi", tag = "v0.4.8" }
+mochi-sdk = { git = "https://github.com/DavidutzDev/mochi", tag = "v0.5.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }

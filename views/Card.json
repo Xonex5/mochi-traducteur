@@ -1,0 +1,31 @@
+{
+  "root": {
+    "type": "row",
+    "height": "fill",
+    "width": "fill",
+    "gap": "small",
+    "children": [
+      {
+        "type": "column",
+        "grow": true,
+        "children": [
+          {
+            "type": "text",
+            "size": "caption",
+            "color": "muted",
+            "wrap": true,
+            "text": "=payload.problem ?? (payload.engine ? format('{} ⇄ {}\n{}', payload.into_spoken, payload.other_spoken, payload.engine) : '')"
+          }
+        ]
+      },
+      {
+        "type": "button",
+        "tone": "accent",
+        "icon": "translate",
+        "text": "Selection",
+        "disabled": "=payload.engine == null || payload.problem != null",
+        "on-click": {"command": ["traducteur", "start"]}
+      }
+    ]
+  }
+}

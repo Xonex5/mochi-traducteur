@@ -223,8 +223,8 @@ async fn the_selection_is_translated_and_the_copy_button_copies_it() {
     assert_eq!(
         mochid.shown().await,
         json!({
-            "text": "Bonjour\nle monde", "from": "English", "into": "French",
-            "engine": "with Claude", "working": false, "step": null, "copied": false,
+            "text": "Bonjour\nle monde", "lines": 2, "right_to_left": null,
+            "from": "English", "into": "French", "engine": "with Claude", "working": false, "step": null, "copied": false,
         })
     );
     assert_eq!(
@@ -384,6 +384,239 @@ async fn closing_the_island_stops_the_work_and_the_page_keeps_its_text() {
         tokio::time::sleep(Duration::from_millis(1300)).await;
         assert_eq!(scratch.read("late"), None);
     }
+}
+
+#[tokio::test]
+async fn typing_is_translated_once_it_pauses_and_never_written_back() {
+    let scratch = Scratch::new("typing");
+    scratch.languages("fr", "en");
+    let mut mochid = Mochid::start(&scratch, json!({})).await;
+    let text = "Die Besprechung fällt morgen aus.";
+    let started = Instant::now();
+    for (end, _) in text.char_indices().skip(1) {
+        mochid.command("type", &[("text", &text[..end])]).await;
+    }
+    mochid.command("type", &[("text", text)]).await;
+    let state = mochid
+        .state(|state| {
+            // Nothing in between was translated.
+            assert!(["", text].contains(&state["page"]["source"].as_str().unwrap()));
+            state["page"]["working"] == true
+        })
+        .await;
+    assert!(started.elapsed() >= PAUSE);
+    assert_eq!(state["page"]["source"], text);
+    assert_eq!(state["page"]["puts"], 0);
+    let state = mochid.state(|state| state["page"]["error"] != Value::Null);
+    let state = state.await;
+    assert_eq!(state["page"]["fresh"], true);
+    let downloads = scratch.read("curl").unwrap().lines().count();
+    // The field gives its text when the page opens again, and a space at the
+    // end is no new text.
+    mochid.command("type", &[("text", text)]).await;
+    mochid
+        .command("type", &[("text", &format!("{text} "))])
+        .await;
+    tokio::time::sleep(PAUSE * 2).await;
+    assert_eq!(scratch.read("curl").unwrap().lines().count(), downloads);
+
+    // Emptied by typing, the field has nothing to take.
+    mochid.command("type", &[("text", "")]).await;
+    let state = mochid.state(|state| state["page"]["source"] == "").await;
+    assert_eq!(state["page"]["puts"], 0);
+    // The Clear button empties it.
+    mochid.command("page", &[]).await;
+    let state = mochid.state(|state| state["page"]["puts"] == 1).await;
+    assert_eq!(state["page"]["source"], "");
+}
+
+#[tokio::test]
+async fn a_text_typed_during_a_download_waits_for_it() {
+    let scratch = Scratch::new("typing-download");
+    scratch.languages("fr", "en").write("slow", "");
+    let mut mochid = Mochid::start(&scratch, json!({})).await;
+    mochid
+        .command("type", &[("text", "Die Besprechung fällt")])
+        .await;
+    mochid
+        .state(|state| state["page"]["step"] != Value::Null)
+        .await;
+    let more = "Die Besprechung fällt morgen aus.";
+    mochid.command("type", &[("text", more)]).await;
+    let state = mochid.state(|state| state["page"]["source"] == more).await;
+    assert_eq!(state["page"]["working"], true);
+    assert_eq!(state["page"]["error"], Value::Null);
+    // The first download went to its end.
+    assert_eq!(scratch.read("late").as_deref(), Some("late\n"));
+}
+
+#[tokio::test]
+async fn with_claude_what_is_typed_waits_to_be_asked() {
+    let scratch = Scratch::new("typing-claude");
+    scratch.languages("fr", "en");
+    let mut mochid = Mochid::start(&scratch, claude()).await;
+    mochid.command("type", &[("text", "Hello")]).await;
+    let state = mochid.state(|state| state["page"]["fresh"] == false).await;
+    assert_eq!(state["live"], false);
+    tokio::time::sleep(PAUSE * 2).await;
+    assert_eq!(scratch.read("claude"), None);
+    // A new language asks.
+    let picked = [("which", "into"), ("language", "deutsch")];
+    assert_eq!(mochid.ask("pick", &picked).await, Ok(String::new()));
+    let state = mochid.state(|state| state["page"]["text"] != Value::Null);
+    let state = state.await;
+    assert_eq!(state["page"]["source"], "Hello");
+    assert_eq!(state["into"], "de");
+    assert!(
+        scratch
+            .read("claude")
+            .unwrap()
+            .ends_with("Translate this text into German.")
+    );
+}
+
+#[tokio::test]
+async fn the_list_has_what_the_search_finds_and_enter_picks_the_first() {
+    let scratch = Scratch::new("list");
+    scratch.languages("fr", "en");
+    let mut mochid = Mochid::start(&scratch, claude()).await;
+    mochid.command("list", &[("which", "from")]).await;
+    let state = mochid.state(|state| state["list"] != Value::Null).await;
+    let sizes = |state: &Value| -> Vec<usize> {
+        let columns = state["list"]["columns"].as_array().unwrap();
+        columns
+            .iter()
+            .map(|column| column.as_array().unwrap().len())
+            .collect()
+    };
+    assert_eq!(sizes(&state), [12, 12, 12, 12, 11]);
+    assert_eq!(
+        state["list"]["columns"][0][0],
+        json!({ "code": "detect", "title": "Detect it", "current": true, "marked": false })
+    );
+
+    mochid
+        .command("list", &[("which", "into"), ("search", "ФРАН")])
+        .await;
+    let state = mochid.state(|state| state["list"]["which"] == "into").await;
+    assert_eq!(sizes(&state), [0; 5]);
+    mochid
+        .command("list", &[("which", "into"), ("search", "franc")])
+        .await;
+    let state = mochid.state(|state| sizes(state)[0] == 1).await;
+    assert_eq!(
+        state["list"]["columns"][0][0],
+        json!({ "code": "fr", "title": "French", "current": true, "marked": true })
+    );
+
+    for nothing in ["klingon", ""] {
+        let picked = [("which", "from"), ("language", nothing)];
+        assert!(mochid.ask("pick", &picked).await.is_err());
+    }
+    mochid
+        .command("pick", &[("which", "from"), ("language", "עבר")])
+        .await;
+    let state = mochid.state(|state| state["from"] == "he").await;
+    assert_eq!(state["from_title"], "Hebrew");
+    assert_eq!(state["picks"], 1);
+    assert_eq!(state["list"], Value::Null);
+    mochid
+        .command("pick", &[("which", "from"), ("language", "detect")])
+        .await;
+    let state = mochid.state(|state| state["picks"] == 2).await;
+    assert_eq!(state["from"], "");
+}
+
+#[tokio::test]
+async fn a_swap_translates_the_translation_back() {
+    let scratch = Scratch::new("swap");
+    scratch.languages("fr", "en");
+    let mut mochid = Mochid::start(&scratch, claude()).await;
+    assert!(mochid.ask("swap", &[]).await.is_err());
+    mochid.command("page", &[("text", "Hello\nworld")]).await;
+    let state = mochid.state(|state| state["page"]["text"] != Value::Null);
+    assert_eq!(state.await["page"]["swaps"], true);
+    assert_eq!(mochid.ask("swap", &[]).await, Ok(String::new()));
+    let state = mochid.state(|state| state["page"]["into"] == "English");
+    let state = state.await;
+    assert_eq!(state["page"]["source"], "Bonjour\nle monde");
+    assert_eq!(state["page"]["puts"], 1);
+    assert_eq!(state["from"], "");
+    assert_eq!(
+        scratch.read("claude").unwrap(),
+        "<text>\nBonjour\nle monde\n</text>\n\n\
+         This text is in French. Translate this text into English."
+    );
+    // From German it would come back in English.
+    scratch.write("heard", "de");
+    mochid.command("page", &[("text", "Hallo")]).await;
+    let state = mochid.state(|state| state["page"]["from"] == "German");
+    assert_eq!(state.await["page"]["swaps"], false);
+    assert!(mochid.ask("swap", &[]).await.is_err());
+}
+
+#[tokio::test]
+async fn edit_puts_the_islands_translation_on_the_page() {
+    let scratch = Scratch::new("edit");
+    scratch.languages("fr", "en");
+    let mut mochid = Mochid::start(&scratch, claude()).await;
+    mochid.command("show", &[("text", "Hello")]).await;
+    mochid.shown().await;
+    mochid.command("type", &[("text", "Something else")]).await;
+    assert_eq!(mochid.ask("expand", &[]).await, Ok(String::new()));
+    // The field sends back what it was given, which changes nothing.
+    mochid.command("type", &[("text", "Hello")]).await;
+    mochid.command("list", &[("which", "into")]).await;
+    let state = mochid.state(|state| state["list"] != Value::Null).await;
+    assert_eq!(state["page"]["source"], "Hello");
+    assert_eq!(state["page"]["text"], "Bonjour\nle monde");
+    assert_eq!(state["page"]["puts"], 1);
+    assert_eq!(state["page"]["fresh"], true);
+    let open = ("control-center", "open", PAGE);
+    assert!(
+        mochid
+            .calls
+            .iter()
+            .any(|(module, action, args)| (&**module, &**action, &*args[0]) == open)
+    );
+}
+
+#[tokio::test]
+async fn the_pages_copy_button_says_it_copied_for_a_moment() {
+    let scratch = Scratch::new("copied");
+    scratch.languages("fr", "en");
+    let mut mochid = Mochid::start(&scratch, claude()).await;
+    mochid.command("page", &[("text", "Hello")]).await;
+    mochid
+        .state(|state| state["page"]["text"] != Value::Null)
+        .await;
+    mochid.command("copy", &[("place", "page")]).await;
+    mochid.state(|state| state["page"]["copied"] == true).await;
+    mochid.state(|state| state["page"]["copied"] == false).await;
+    assert_eq!(scratch.read("clipboard").unwrap(), "Bonjour\nle monde");
+}
+
+#[test]
+fn a_view_knows_about_how_many_lines_a_text_takes() {
+    assert_eq!(lines(""), 1);
+    assert_eq!(lines("a\n\nb"), 3);
+    assert_eq!(lines(&"a".repeat(59)), 2);
+    assert_eq!(lines(&"日".repeat(59)), 3);
+}
+
+#[test]
+fn a_text_from_right_to_left_is_cut_in_lines_at_its_spaces() {
+    // Nine of these and their spaces take 45 of the 48 letters of a line.
+    let nine = "שלום ".repeat(9);
+    assert_eq!(
+        cut(&format!("{nine}סוף\n\n9:15 {nine}")),
+        [
+            &format!("\u{200f}{nine}סוף"),
+            "\u{200f}",
+            &format!("\u{200f}9:15 {}", "שלום ".repeat(8).trim()),
+            "\u{200f}שלום",
+        ]
+    );
 }
 
 /// Downloads four models, 120 MB in all, and translates with them. Run it with

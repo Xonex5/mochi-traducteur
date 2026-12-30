@@ -1,0 +1,243 @@
+{
+  "local": {"typed": "", "puts": null, "list": "", "picks": null, "search": ""},
+  "root": {
+    "type": "column",
+    "align": "stretch",
+    "gap": "medium",
+    "children": [
+      {
+        "type": "row",
+        "gap": "small",
+        "children": [
+          {
+            "type": "row",
+            "for": "=['from', 'into', 'other']",
+            "key": "=item",
+            "gap": "small",
+            "children": [
+              {
+                "type": "text",
+                "size": "caption",
+                "color": "muted",
+                "text": "=item == 'from' ? 'From' : item == 'into' ? 'into' : format('or, from {}, into', payload.into_spoken ?? '')"
+              },
+              {
+                "type": "button",
+                "text": "=payload[item + '_title'] ?? 'Detect it'",
+                "icon": "=local.list == item && local.picks == payload.picks ? 'expand_less' : 'expand_more'",
+                "tone": "=local.list == item && local.picks == payload.picks ? 'accent' : 'neutral'",
+                "on-click": [
+                  {"set": "list", "value": "=local.list == item && local.picks == payload.picks ? '' : item"},
+                  {"set": "picks", "value": "=payload.picks"},
+                  {"set": "search", "value": ""},
+                  {"command": ["traducteur", "list", "=item"]}
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "if": "=local.list == '' || local.picks != payload.picks",
+        "gap": "medium",
+        "align": "start",
+        "children": [
+          {
+            "type": "column",
+            "grow": true,
+            "align": "stretch",
+            "children": [
+              {
+                "type": "scroll",
+                "height": "=payload.page.source_lines > 18 || len(local.puts == payload.page.puts ? local.typed : '') > 1000 ? 304 : null",
+                "children": [
+                  {
+                    "type": "text-field",
+                    "area": true,
+                    "placeholder": "=payload.live ? 'Type or paste a text' : 'Type or paste a text, then press Ctrl+Enter'",
+                    "text": "=local.puts == payload.page.puts ? local.typed : payload.page.source",
+                    "on-change": [
+                      {"set": "typed", "value": "=value"},
+                      {"set": "puts", "value": "=payload.page.puts"},
+                      {"command": ["traducteur", "type", "=value"]}
+                    ],
+                    "on-submit": {"command": ["traducteur", "page", "=value"]}
+                  },
+                  {
+                    "type": "column",
+                    "if": "=payload.page.source_lines > 18 || len(local.puts == payload.page.puts ? local.typed : '') > 1000",
+                    "height": 64
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "grow": true,
+            "align": "stretch",
+            "children": [
+              {
+                "type": "column",
+                "align": "stretch",
+                "padding": "small",
+                "background": "surface",
+                "radius": "field",
+                "children": [
+                  {
+                    "type": "scroll",
+                    "height": "=payload.page.lines > 18 && payload.page.step == null ? 288 : null",
+                    "children": [
+                      {
+                        "type": "text",
+                        "if": "=payload.page.right_to_left == null || payload.page.step != null",
+                        "wrap": true,
+                        "color": "=payload.page.error != null ? 'danger' : payload.page.fresh && payload.page.text != null ? 'foreground' : 'muted'",
+                        "text": "=payload.page.step ?? payload.page.error ?? payload.page.text ?? (payload.page.working ? 'Translating…' : 'Its translation')"
+                      },
+                      {
+                        "type": "text",
+                        "for": "=payload.page.step == null ? payload.page.right_to_left : []",
+                        "align": "end",
+                        "color": "=payload.page.fresh ? 'foreground' : 'muted'",
+                        "text": "=item"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "column",
+        "if": "=local.list != '' && local.picks == payload.picks",
+        "gap": "small",
+        "align": "stretch",
+        "children": [
+          {
+            "type": "row",
+            "gap": "small",
+            "children": [
+              {
+                "type": "button",
+                "icon": "arrow_back",
+                "text": "Back",
+                "on-click": {"set": "list", "value": ""}
+              },
+              {
+                "type": "text-field",
+                "grow": true,
+                "placeholder": "Search a language",
+                "text": "=local.search",
+                "on-change": [
+                  {"set": "search", "value": "=value"},
+                  {"command": ["traducteur", "list", "=local.list", "=value"]}
+                ],
+                "on-submit": {"command": ["traducteur", "pick", "=local.list", "=value"]}
+              }
+            ]
+          },
+          {
+            "type": "stack",
+            "height": 312,
+            "children": [
+              {
+                "type": "row",
+                "align": "start",
+                "children": [
+                  {
+                    "type": "column",
+                    "for": "=payload.list.which == local.list ? payload.list.columns : []",
+                    "as": "column",
+                    "grow": true,
+                    "align": "stretch",
+                    "children": [
+                      {
+                        "type": "column",
+                        "for": "=column",
+                        "key": "=item.code",
+                        "height": 26,
+                        "padding-x": "small",
+                        "justify": "center",
+                        "radius": "control",
+                        "background": "=item.marked ? 'highlight' : item.current ? 'raised' : 'transparent'",
+                        "on-click": {"command": ["traducteur", "pick", "=local.list", "=item.code"]},
+                        "children": [
+                          {
+                            "type": "text",
+                            "text": "=item.title",
+                            "weight": "=item.current ? 'title' : 'body'",
+                            "color": "=item.current ? 'accent' : 'foreground'"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "if": "=payload.list.which == local.list && len(payload.list.columns[0]) == 0",
+                "color": "muted",
+                "text": "No language by that name"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "gap": "small",
+        "height": "control",
+        "children": [
+          {
+            "type": "column",
+            "grow": true,
+            "children": [
+              {
+                "type": "text",
+                "size": "caption",
+                "color": "=payload.problem != null ? 'danger' : 'muted'",
+                "text": "=payload.problem ?? (payload.page.text != null ? format('{}{}, {}', payload.page.from ? payload.page.from + ' → ' : '', payload.page.into, payload.page.engine) : payload.engine ? 'Translates ' + payload.engine : '')"
+              }
+            ]
+          },
+          {
+            "type": "button",
+            "if": "=(local.list == '' || local.picks != payload.picks) && len(local.puts == payload.page.puts ? local.typed : payload.page.source) > 0",
+            "tone": "ghost",
+            "text": "Clear",
+            "on-click": {"command": ["traducteur", "page"]}
+          },
+          {
+            "type": "button",
+            "if": "=payload.page.text != null && payload.page.swaps && (local.list == '' || local.picks != payload.picks)",
+            "icon": "swap_horiz",
+            "text": "Swap",
+            "disabled": "=!payload.page.fresh",
+            "on-click": {"command": ["traducteur", "swap"]}
+          },
+          {
+            "type": "button",
+            "if": "=payload.page.text != null",
+            "icon": "=payload.page.copied ? 'check' : 'copy'",
+            "text": "=payload.page.copied ? 'Copied' : 'Copy'",
+            "on-click": {"command": ["traducteur", "copy", "page"]}
+          },
+          {
+            "type": "button",
+            "if": "=(!payload.live || payload.page.error != null) && (local.list == '' || local.picks != payload.picks)",
+            "tone": "accent",
+            "icon": "translate",
+            "text": "=payload.live ? 'Try again' : 'Translate'",
+            "disabled": "=payload.problem != null || len(local.puts == payload.page.puts ? local.typed : payload.page.source) == 0",
+            "on-click": {"command": ["traducteur", "page", "=local.puts == payload.page.puts ? local.typed : payload.page.source"]}
+          }
+        ]
+      }
+    ]
+  }
+}

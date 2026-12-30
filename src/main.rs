@@ -25,6 +25,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::{AbortHandle, JoinSet};
+use tokio::time::Instant;
 
 use crate::firefox::Firefox;
 use crate::programs::{Programs, Request, Translation};
@@ -36,7 +37,11 @@ const SHOWN: Duration = Duration::from_secs(20);
 const FAILED: Duration = Duration::from_secs(8);
 /// After its Copy button.
 const COPIED: Duration = Duration::from_millis(1500);
+/// How long the typing on the page stops before the text is translated.
+const PAUSE: Duration = Duration::from_millis(600);
 const PAGE: &str = "traducteur/page";
+/// The columns of the page's list of languages.
+const COLUMNS: usize = 5;
 
 fn main() -> std::process::ExitCode {
     mochi_sdk::run(|ctx| run(ctx, Programs::default(), Store::home(), store::models()))
@@ -87,6 +92,12 @@ async fn run(
         island: Place::default(),
         activity: None,
         page: Place::default(),
+        typed: None,
+        due: None,
+        puts: 0,
+        copied: None,
+        search: None,
+        picks: 0,
         last: Where::Page,
         published: Value::Null,
     };
@@ -106,8 +117,18 @@ async fn run(
                 }
             }
             Some(step) = steps_made.recv() => translator.step(&ctx, step),
+            () = reach(translator.due) => translator.translate_page(),
+            () = reach(translator.copied) => translator.copied = None,
         }
         translator.publish(&ctx);
+    }
+}
+
+/// Waits until then, or forever.
+async fn reach(then: Option<Instant>) {
+    match then {
+        Some(then) => tokio::time::sleep_until(then).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -150,6 +171,33 @@ enum Done {
     Copied(ModuleCommand, Where, Result<(), String>),
 }
 
+/// One of the page's three languages: the text's, the first or the second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    From,
+    Into,
+    Other,
+}
+
+impl Which {
+    fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "from" => Ok(Self::From),
+            "into" => Ok(Self::Into),
+            "other" => Ok(Self::Other),
+            name => Err(format!("{name} isn't from, into or other")),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::From => "from",
+            Self::Into => "into",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// Where the text comes from.
 enum Source {
     Given(String),
@@ -173,6 +221,20 @@ struct Translator {
     island: Place,
     activity: Option<ActivityId>,
     page: Place,
+    /// What was typed on the page since the text that's translated there.
+    typed: Option<String>,
+    /// When to translate it.
+    due: Option<Instant>,
+    /// How many times something other than typing set the page's text. The
+    /// page's field takes the text only then: one that comes back late would
+    /// replace what is being typed.
+    puts: u64,
+    /// Until when the page's Copy button says it's done.
+    copied: Option<Instant>,
+    /// The list of languages open on the page, and what its search has.
+    search: Option<(Which, String)>,
+    /// How many times a language was set, which closes the list.
+    picks: u64,
     /// Which one has the last translation, for `copy`.
     last: Where,
     published: Value,
@@ -206,21 +268,33 @@ impl Translator {
                 });
                 return;
             }
+            "type" => {
+                self.follow(text("text"));
+                Ok(())
+            }
             "page" => {
                 self.type_in(text("text"));
                 Ok(())
             }
+            "swap" => self.swap(),
             "expand" => self.expand(ctx),
             "copy" => return self.copy(ctx, command),
             "cancel" => {
+                self.due = None;
                 self.page.stop();
                 self.island.stop();
                 self.hide(ctx);
                 Ok(())
             }
-            "from" => self.set_from(&text("language")),
-            "into" => self.set_language(&text("language"), true),
-            "other" => self.set_language(&text("language"), false),
+            "from" => self.set(Which::From, &text("language")),
+            "into" => self.set(Which::Into, &text("language")),
+            "other" => self.set(Which::Other, &text("language")),
+            "list" => Which::parse(&text("which")).map(|which| {
+                self.search = Some((which, text("search")));
+            }),
+            "pick" => {
+                Which::parse(&text("which")).and_then(|which| self.pick(which, &text("language")))
+            }
             "status" => return command.answer(Ok(self.status())),
             other => Err(format!("traducteur has no action {other}")),
         };
@@ -230,6 +304,8 @@ impl Translator {
     fn done(&mut self, ctx: &ModuleCtx, done: Done) {
         match done {
             Done::Translated(place, job, result) => {
+                // Typed while a model was downloading.
+                let outdated = place == Where::Page && self.live() && self.typed.is_some();
                 let shown = match place {
                     Where::Island => &mut self.island,
                     Where::Page => &mut self.page,
@@ -244,6 +320,9 @@ impl Translator {
                 }
                 shown.job = None;
                 shown.step = None;
+                if outdated {
+                    return self.translate_page();
+                }
                 if let Err(problem) = &result {
                     eprintln!("{problem}");
                 }
@@ -254,8 +333,12 @@ impl Translator {
                 }
             }
             Done::Copied(command, place, result) => {
-                if place == Where::Island && result.is_ok() && self.activity.is_some() {
-                    self.present(ctx, true);
+                match place {
+                    Where::Page if result.is_ok() => self.copied = Some(Instant::now() + COPIED),
+                    Where::Island if result.is_ok() && self.activity.is_some() => {
+                        self.present(ctx, true);
+                    }
+                    _ => {}
                 }
                 command.reply(result);
             }
@@ -328,13 +411,9 @@ impl Translator {
         }
     }
 
-    fn start(&mut self, place: Where, source: Source) {
+    fn start(&mut self, place: Where, source: Source, from: Option<String>) {
         self.next += 1;
         let job = self.next;
-        let from = match place {
-            Where::Island => None,
-            Where::Page => self.from.clone(),
-        };
         let steps = self.steps.clone();
         let work = self.translate(source, from, move |step| {
             let _ = steps.send(Step(place, job, step));
@@ -342,31 +421,115 @@ impl Translator {
         let task = self
             .work
             .spawn(async move { Done::Translated(place, job, work.await) });
-        let place = match place {
+        let shown = match place {
             Where::Island => &mut self.island,
             Where::Page => &mut self.page,
         };
-        place.stop();
-        place.job = Some((job, task));
-        place.result = None;
+        shown.stop();
+        shown.job = Some((job, task));
+        // The page keeps the last translation until the new one is made, so
+        // that it doesn't blink at each pause in the typing.
+        if place == Where::Island || matches!(shown.result, Some(Err(_))) {
+            shown.result = None;
+        }
     }
 
     /// Translates onto the island.
     fn show(&mut self, ctx: &ModuleCtx, source: Source) {
-        self.start(Where::Island, source);
+        self.start(Where::Island, source, None);
         self.present(ctx, false);
     }
 
-    /// Translates what was typed on the page, or clears it.
+    /// Translates a text on the page now, or clears it.
     fn type_in(&mut self, text: String) {
         if text.trim().is_empty() {
-            self.page.stop();
-            self.page = Place::default();
-            self.from = None;
+            self.clear();
+            self.puts += 1;
             return;
         }
-        self.start(Where::Page, Source::Given(text.clone()));
-        self.page.source = text;
+        self.typed = Some(text);
+        self.translate_page();
+    }
+
+    /// Follows what is typed on the page, to translate it after a pause. With
+    /// Claude it waits to be asked, since each translation counts toward the
+    /// user's plan.
+    fn follow(&mut self, text: String) {
+        if text.trim().is_empty() {
+            self.clear();
+        } else if self.translates(&text) {
+            // The field sends the text it was given too, and spaces at the end
+            // change nothing.
+            (self.typed, self.due) = (None, None);
+            self.page.source = text;
+        } else {
+            self.typed = Some(text);
+            // A download goes on, or it would start over at each letter: the
+            // text typed since is translated after it.
+            if self.live() && self.page.step.is_none() {
+                self.page.stop();
+                self.due = Some(Instant::now() + PAUSE);
+            }
+        }
+    }
+
+    /// Whether the page has the translation of `text`, or is making it.
+    fn translates(&self, text: &str) -> bool {
+        let text = text.trim();
+        match &self.page.result {
+            _ if self.page.job.is_some() => self.page.source.trim() == text,
+            Some(Ok(outcome)) => outcome.source == text,
+            Some(Err(_)) => self.page.source.trim() == text,
+            None => false,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.page.stop();
+        self.page = Place::default();
+        (self.typed, self.due) = (None, None);
+        self.from = None;
+    }
+
+    /// Translates the page's text as it is now.
+    fn translate_page(&mut self) {
+        self.due = None;
+        if let Some(text) = self.typed.take() {
+            self.page.source = text;
+        }
+        if !self.page.source.is_empty() {
+            let source = Source::Given(self.page.source.clone());
+            self.start(Where::Page, source, self.from.clone());
+        }
+    }
+
+    /// The page's translation and its language, when translating that gives the
+    /// language of the text back: when both are the user's two.
+    fn way_back(&self) -> Option<(&str, &'static str)> {
+        let Some(Ok(outcome)) = &self.page.result else {
+            return None;
+        };
+        let Translation {
+            text, from, into, ..
+        } = &outcome.translation;
+        let theirs = [&self.pair.into, &self.pair.other].map(|code| languages::base(code));
+        let both = [from, into].map(|code| theirs.contains(&languages::base(code)));
+        (both == [true; 2]).then_some((text, languages::known(into)?))
+    }
+
+    /// Puts the page's translation in the place of its text, and translates it
+    /// back.
+    fn swap(&mut self) -> Result<(), String> {
+        let Some((text, language)) = self.way_back() else {
+            return Err("there is no translation between your two languages on the page".into());
+        };
+        let text = text.to_owned();
+        (self.typed, self.due) = (None, None);
+        self.from = None;
+        self.puts += 1;
+        self.page.source.clone_from(&text);
+        self.start(Where::Page, Source::Given(text), Some(language.to_owned()));
+        Ok(())
     }
 
     fn present(&mut self, ctx: &ModuleCtx, copied: bool) {
@@ -409,6 +572,8 @@ impl Translator {
             return Err("there is no translation on the island".into());
         };
         self.page.stop();
+        (self.typed, self.due) = (None, None);
+        self.puts += 1;
         self.page.source = outcome.source.clone();
         self.page.result = self.island.result.clone();
         self.from = None;
@@ -446,17 +611,34 @@ impl Translator {
         });
     }
 
-    /// Sets the language of the page's text, or with no code has it detected.
-    fn set_from(&mut self, code: &str) -> Result<(), String> {
-        self.from = match code {
-            "" => None,
-            code => Some(known(code)?.to_owned()),
-        };
-        Ok(())
+    /// Sets the language the search finds first, and translates the page's text
+    /// again.
+    fn pick(&mut self, which: Which, search: &str) -> Result<(), String> {
+        let found = languages::search(search, which == Which::From);
+        let found = found.first().filter(|_| !search.trim().is_empty());
+        let (code, _) = found.ok_or("no language by that name")?;
+        let set = self.set(which, code);
+        self.translate_page();
+        set
+    }
+
+    /// Sets one of the page's languages. For the text's, no code has it
+    /// detected.
+    fn set(&mut self, which: Which, code: &str) -> Result<(), String> {
+        let detects = which == Which::From && ["", languages::DETECT.0].contains(&code);
+        let code = if detects { None } else { Some(known(code)?) };
+        self.picks += 1;
+        self.search = None;
+        match code {
+            Some(code) if which != Which::From => self.set_language(code, which == Which::Into),
+            code => {
+                self.from = code.map(str::to_owned);
+                Ok(())
+            }
+        }
     }
 
     fn set_language(&mut self, code: &str, into: bool) -> Result<(), String> {
-        let code = known(code)?;
         let Pair {
             into: first,
             other: second,
@@ -488,6 +670,11 @@ impl Translator {
         }
     }
 
+    /// Whether the page translates what is typed after a pause.
+    fn live(&self) -> bool {
+        self.settings.engine == Choice::Firefox
+    }
+
     fn status(&self) -> String {
         let mut lines = vec![match self.problem() {
             None => format!("ready, translates {}", self.engine()),
@@ -513,17 +700,52 @@ impl Translator {
         lines.join("\n")
     }
 
-    fn publish(&mut self, ctx: &ModuleCtx) {
-        let available: Vec<Value> = languages::LANGUAGES
-            .iter()
-            .map(|(code, title)| json!({ "code": code, "title": title }))
+    /// The languages for the list open on the page, in its columns.
+    fn list(&self) -> Value {
+        let Some((which, search)) = &self.search else {
+            return Value::Null;
+        };
+        let detects = *which == Which::From;
+        let current = match which {
+            Which::From => self.from.as_deref().unwrap_or(languages::DETECT.0),
+            Which::Into => &self.pair.into,
+            Which::Other => &self.pair.other,
+        };
+        let marks = !search.trim().is_empty();
+        let mut found = languages::search(search, detects).into_iter().enumerate();
+        // As many rows as the whole list needs, so typing moves nothing around.
+        let rows = (languages::LANGUAGES.len() + usize::from(detects)).div_ceil(COLUMNS);
+        let columns: Vec<Vec<Value>> = (0..COLUMNS)
+            .map(|_| {
+                let column = found.by_ref().take(rows);
+                let row = |(place, (code, title)): (usize, (&str, &str))| {
+                    json!({
+                        "code": code,
+                        "title": title,
+                        "current": code == current,
+                        "marked": marks && place == 0,
+                    })
+                };
+                column.map(row).collect()
+            })
             .collect();
+        json!({ "which": which.name(), "columns": columns })
+    }
+
+    fn publish(&mut self, ctx: &ModuleCtx) {
         let mut page = result(self.page.result.as_ref());
         page["source"] = json!(self.page.source);
+        page["source_lines"] = json!(lines(&self.page.source));
+        page["puts"] = json!(self.puts);
         page["working"] = json!(self.page.job.is_some());
         page["step"] = json!(self.page.step);
+        // Whether the translation is of the text there is now.
+        page["fresh"] = json!(self.typed.is_none() && self.page.job.is_none());
+        page["swaps"] = json!(self.way_back().is_some());
+        page["copied"] = json!(self.copied.is_some());
         let state = json!({
             "engine": self.engine(),
+            "live": self.live(),
             "problem": self.problem(),
             "from": self.from.as_deref().unwrap_or_default(),
             "from_title": self.from.as_deref().map(languages::title),
@@ -533,7 +755,8 @@ impl Translator {
             "other": self.pair.other,
             "other_title": languages::title(&self.pair.other),
             "other_spoken": languages::spoken(&self.pair.other),
-            "available": available,
+            "list": self.list(),
+            "picks": self.picks,
             "page": page,
         });
         if state != self.published {
@@ -541,6 +764,53 @@ impl Translator {
             self.published = state;
         }
     }
+}
+
+/// About how many letters a view shows on a line.
+const LINE: usize = 58;
+
+/// About how many lines a view needs for a text, so it scrolls a long one.
+fn lines(text: &str) -> usize {
+    // The characters of Chinese, Japanese and Korean are twice as wide.
+    let width = |c: char| match c {
+        '\u{1100}'..='\u{11ff}' | '\u{2e80}'..='\u{d7ff}' | '\u{ff01}'..='\u{ff60}' => 2,
+        _ => 1,
+    };
+    let rows = |line: &str| line.chars().map(width).sum::<usize>().div_ceil(LINE).max(1);
+    text.split('\n').map(rows).sum()
+}
+
+/// The letters on a line of a text written from right to left. They're
+/// narrower, and a line that is too long would be cut.
+const RIGHT_TO_LEFT_LINE: usize = 48;
+
+/// Before a line, has it drawn from right to left whatever it starts with.
+const RIGHT_TO_LEFT_MARK: char = '\u{200f}';
+
+/// A text written from right to left, cut in lines. Mochi draws one of them
+/// well, but not a paragraph that it wraps itself, and without the mark a
+/// number at the start of a line is missing.
+fn cut(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in text.lines() {
+        let mut line = String::from(RIGHT_TO_LEFT_MARK);
+        let mut count = 0;
+        for word in paragraph.split_whitespace() {
+            let more = word.chars().count();
+            if count > 0 && count + 1 + more > RIGHT_TO_LEFT_LINE {
+                lines.push(std::mem::replace(&mut line, RIGHT_TO_LEFT_MARK.into()));
+                count = 0;
+            }
+            if count > 0 {
+                line.push(' ');
+                count += 1;
+            }
+            line.push_str(word);
+            count += more;
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 fn known(code: &str) -> Result<&'static str, String> {
@@ -564,8 +834,11 @@ fn result(result: Option<&Result<Outcome, String>>) -> Value {
             } else {
                 languages::spoken(from)
             };
+            let cut = languages::right_to_left(into).then(|| cut(text));
             json!({
                 "text": text,
+                "lines": cut.as_ref().map_or_else(|| lines(text), Vec::len),
+                "right_to_left": cut,
                 "from": from,
                 "into": languages::title(into),
                 "engine": engine,

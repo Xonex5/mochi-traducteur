@@ -9,7 +9,7 @@ Created by [Xonex5](https://github.com/Xonex5).
 - `mochi ipc traducteur selection` translates the text selected in the window you're in. The island shows the translation for 20 seconds, with a Copy button and an Edit button that opens it on the page. The time stops while the pointer is on it.
 - 58 languages, in any combination. The plugin detects the one a text is in.
 - It works both ways. You set two languages: a text goes into the first, or into the second when it's already in the first.
-- The page in the control center: type on the left and press Enter, the translation shows on the right. Shift+Enter starts a new line. The languages are set there too, with the one your text is in when it was detected wrong. The list has a search that takes a language's name in English, its own name or its code: `German`, `Deutsch` or `de`.
+- The page in the control center: type or paste on the left, and the translation shows on the right 0.6 seconds after you stop. Ctrl+Enter doesn't wait. For a translation between your two languages, Swap puts it on the left and translates it back. The languages are set there too, with the one your text is in when it was detected wrong. The list has a search that takes a language's name in English, its own name or its code: `German`, `Deutsch` or `de`. Enter picks the first one it finds.
 - A Traducteur card in the control center, with a button that translates the selection.
 - With [Text copier](https://github.com/Xonex5/mochi-text-copier), the notice that says what was copied gets a Translate button, for text in pictures and videos.
 
@@ -29,7 +29,7 @@ The plugin never logs or saves the texts. The page's last text stays in memory u
 
 ## With Claude Code instead
 
-The models are good at plain sentences and poor at slang and wordplay. If you have [Claude Code](https://claude.com/claude-code) and a paid plan, `engine = "claude"` has it translate. Your texts then go to Anthropic and count toward your plan, and a translation takes 2 seconds, or 4 for a text already in your first language.
+The models are good at plain sentences and poor at slang and wordplay. If you have [Claude Code](https://claude.com/claude-code) and a paid plan, `engine = "claude"` has it translate. Your texts then go to Anthropic and count toward your plan, and a translation takes 2 seconds, or 4 for a text already in your first language. The page then translates only when you press Ctrl+Enter or Translate or set a language, not while you type.
 
 ## Requirements
 
@@ -39,6 +39,8 @@ The models are good at plain sentences and poor at slang and wordplay. If you ha
 - To build it, Rust and a C++17 compiler. Without that compiler the plugin still builds, and translates more slowly.
 
 ## Installation
+
+It needs Mochi 0.5.0 or newer. The last version for Mochi 0.4.8 is commit `666d860`.
 
 List the plugin in `~/.config/mochi/plugins.toml`:
 
@@ -79,7 +81,7 @@ mochi ipc traducteur other en         # the one for texts already in the first
 mochi ipc traducteur status           # the languages, the models here, what is missing
 ```
 
-`status` lists the language codes. The views use the others: `start`, `page`, `expand` and `from`.
+`status` lists the language codes. The views use the others: `start`, `type`, `page`, `swap`, `expand`, `from`, `list` and `pick`.
 
 ## Settings
 
@@ -100,6 +102,8 @@ mochi ipc traducteur status           # the languages, the models here, what is 
 
 - A word or two is often not enough to detect a language, and neighbours like Slovak and Czech or Malay and Indonesian get mixed up. In a test on 100 real sentences in each language, it was right 98% of the time for 12 large ones, like German and Arabic, and 84% for all of them. The sentences came from Tatoeba, which also trained the model, so expect a little less. Your two languages count for more, and the page has a From button.
 - Between two languages other than English, a word with two meanings in English can take the wrong one: German "frei" for a room came out as French "gratuite".
+- Mochi 0.5.0 can't show a text written from right to left, like Hebrew or Arabic, in the page's field once it is longer than a line. It is translated right, and the translations into these languages show well.
+- The page's field doesn't scroll by itself when you type past its 18th line.
 - A few programs don't share their selection. Copy the text there, then use `clipboard`.
 
 ## Tests

@@ -1,0 +1,80 @@
+{
+  "root": {
+    "type": "column",
+    "align": "stretch",
+    "children": [
+      {
+        "type": "row",
+        "if": "=payload.working || payload.error != null",
+        "height": "=len(payload.error) > 70 ? null : 40",
+        "padding-x": "padding",
+        "padding-y": "small",
+        "gap": "small",
+        "children": [
+          {
+            "type": "symbol",
+            "name": "=payload.error != null ? 'error' : 'translate'",
+            "color": "=payload.error != null ? 'danger' : 'muted'"
+          },
+          {
+            "type": "text",
+            "weight": "label",
+            "width": "=len(payload.error) > 70 ? 520 : null",
+            "wrap": true,
+            "text": "=payload.error ?? payload.step ?? 'Translating…'"
+          }
+        ]
+      },
+      {
+        "type": "column",
+        "if": "=!payload.working && payload.error == null",
+        "width": 480,
+        "padding": "padding",
+        "gap": "small",
+        "align": "stretch",
+        "children": [
+          {
+            "type": "row",
+            "gap": "small",
+            "children": [
+              {
+                "type": "column",
+                "grow": true,
+                "children": [
+                  {
+                    "type": "text",
+                    "size": "caption",
+                    "color": "muted",
+                    "text": "=format('{}{} · {}', payload.from ? payload.from + ' → ' : '', payload.into ?? '', payload.engine ?? '')"
+                  }
+                ]
+              },
+              {
+                "type": "button",
+                "tone": "ghost",
+                "icon": "edit",
+                "text": "Edit",
+                "on-click": {"command": ["traducteur", "expand"]}
+              },
+              {
+                "type": "button",
+                "tone": "accent",
+                "icon": "=payload.copied ? 'check' : 'copy'",
+                "text": "=payload.copied ? 'Copied' : 'Copy'",
+                "on-click": {"command": ["traducteur", "copy", "island"]}
+              }
+            ]
+          },
+          {
+            "type": "scroll",
+            "height": "=payload.lines > 13 ? 220 : null",
+            "children": [
+              {"type": "text", "if": "=payload.right_to_left == null", "wrap": true, "text": "=payload.text ?? ''"},
+              {"type": "text", "for": "=payload.right_to_left", "align": "end", "text": "=item"}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
