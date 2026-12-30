@@ -9,7 +9,7 @@ Created by [Xonex5](https://github.com/Xonex5).
 - `mochi ipc traducteur selection` translates the text selected in the window you're in. The island shows the translation for 20 seconds, with a Copy button and an Edit button that opens it on the page. The time stops while the pointer is on it.
 - 58 languages, in any combination. The plugin detects the one a text is in.
 - It works both ways. You set two languages: a text goes into the first, or into the second when it's already in the first.
-- The page in the control center: type on the left and press Ctrl+Enter, the translation shows on the right. The languages are set there too, with the one your text is in when it was detected wrong. The list has a search that takes a language's name in English, its own name or its code: `German`, `Deutsch` or `de`. Enter picks the first one it finds.
+- The page in the control center: type on the left and press Enter, the translation shows on the right. Shift+Enter starts a new line. The languages are set there too, with the one your text is in when it was detected wrong. The list has a search that takes a language's name in English, its own name or its code: `German`, `Deutsch` or `de`. Enter picks the first one it finds, and the arrows go to another.
 - A Traducteur card in the control center, with a button that translates the selection.
 - With [Text copier](https://github.com/Xonex5/mochi-text-copier), the notice that says what was copied gets a Translate button, for text in pictures and videos.
 
@@ -36,7 +36,7 @@ The models are good at plain sentences and poor at slang and wordplay. If you ha
 - `curl` to download the models.
 - `wl-paste` to read the selection.
 - The clipboard module, or `wl-copy` when that module is off.
-- To build it, Rust and a C++17 compiler. Without that compiler the plugin still builds, and translates more slowly.
+- To build it, Rust and a C++17 compiler. Without the C++ compiler the plugin still builds, and translates more slowly.
 
 ## Installation
 
@@ -54,6 +54,13 @@ In `~/.config/mochi/config.toml`, add `"traducteur"` to `modules`. The settings 
 ```sh
 mochi plugins install traducteur
 ```
+
+This also compiles the page into a `mochi-ui` of your own, which takes a few minutes the first time. Run it again after each Mochi update. Until then a simpler page shows, which is different in this:
+
+- Click the field to type in it. Ctrl+Enter translates, and Enter starts a new line.
+- In the list of languages, Enter picks the first one found. The arrows do nothing, and Back returns to the text.
+- The mouse can't select the translation. Copy copies all of it.
+- The field doesn't scroll by itself past its 18th line, and it can't show a text written from right to left, like Hebrew or Arabic, once it is longer than a line. It is translated right all the same.
 
 Bind the selection to a key on Hyprland:
 
@@ -102,8 +109,6 @@ mochi ipc traducteur status           # the languages, the models here, what is 
 
 - A word or two is often not enough to detect a language, and neighbours like Slovak and Czech or Malay and Indonesian get mixed up. In a test on 100 real sentences in each language, it was right 98% of the time for 12 large ones, like German and Arabic, and 84% for all of them. The sentences came from Tatoeba, which also trained the model, so expect a little less. Your two languages count for more, and the page has a From button.
 - Between two languages other than English, a word with two meanings in English can take the wrong one: German "frei" for a room came out as French "gratuite".
-- Mochi 0.5.0 can't show a text written from right to left, like Hebrew or Arabic, in the page's field once it is longer than a line. It is translated right, and the translations into these languages show well.
-- The page's field doesn't scroll by itself when you type past its 18th line.
 - A few programs don't share their selection. Copy the text there, then use `clipboard`.
 
 ## Tests
@@ -112,6 +117,14 @@ mochi ipc traducteur status           # the languages, the models here, what is 
 
 ```sh
 cargo test --release -- --ignored
+```
+
+The tests of the native page need the GPUI that Mochi builds with, from a clone of Mochi:
+
+```sh
+cd ui
+cargo test --config 'patch.crates-io.gpui.path="/path/to/mochi/vendor/gpui"' \
+  --config 'patch.crates-io.gpui-macros.path="/path/to/mochi/vendor/gpui-macros"'
 ```
 
 `models/update.py` writes the catalog again from Firefox's current list, and says how to publish the models it names.

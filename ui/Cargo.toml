@@ -1,0 +1,13 @@
+[package]
+name = "mochi-plugin-traducteur-ui"
+description = "Mochi translator plugin: the native page"
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# A native view crate: `[views] crate = "ui"` in mochi-plugin.toml.
+# `mochi plugins install` compiles it into a mochi-ui of the user's own.
+[dependencies]
+mochi-sdk = { git = "https://github.com/DavidutzDev/mochi", tag = "v0.5.0", features = ["ui"] }
+serde = { version = "1", features = ["derive"] }

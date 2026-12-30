@@ -14,6 +14,14 @@ exec = "bin/traducteur"
 build = "cargo build --release --locked --target-dir target && install -Dm755 target/release/traducteur bin/traducteur"
 needs = ["curl", "wl-paste"]
 
+[views]
+# views/*.json draw everywhere. ui/ is a crate with a native page, where the
+# keys, the selection and texts from right to left work: `mochi plugins install`
+# compiles it into a mochi-ui of your own, and views/Page.json shows wherever it
+# isn't built in.
+crate = "ui"
+native = ["Page"]
+
 [[actions]]
 name = "selection"
 description = "Translate the text selected in the window you're in, and show it on the island"
