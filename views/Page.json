@@ -55,12 +55,11 @@
                   {
                     "type": "text-field",
                     "area": true,
-                    "placeholder": "=payload.live ? 'Type or paste a text' : 'Type or paste a text, then press Ctrl+Enter'",
+                    "placeholder": "Type or paste a text, then press Ctrl+Enter",
                     "text": "=local.puts == payload.page.puts ? local.typed : payload.page.source",
                     "on-change": [
                       {"set": "typed", "value": "=value"},
-                      {"set": "puts", "value": "=payload.page.puts"},
-                      {"command": ["traducteur", "type", "=value"]}
+                      {"set": "puts", "value": "=payload.page.puts"}
                     ],
                     "on-submit": {"command": ["traducteur", "page", "=value"]}
                   },
@@ -93,14 +92,14 @@
                         "type": "text",
                         "if": "=payload.page.right_to_left == null || payload.page.step != null",
                         "wrap": true,
-                        "color": "=payload.page.error != null ? 'danger' : payload.page.fresh && payload.page.text != null ? 'foreground' : 'muted'",
+                        "color": "=payload.page.error != null ? 'danger' : payload.page.text != null && (local.puts == payload.page.puts ? local.typed : payload.page.source) == payload.page.source ? 'foreground' : 'muted'",
                         "text": "=payload.page.step ?? payload.page.error ?? payload.page.text ?? (payload.page.working ? 'Translating…' : 'Its translation')"
                       },
                       {
                         "type": "text",
                         "for": "=payload.page.step == null ? payload.page.right_to_left : []",
                         "align": "end",
-                        "color": "=payload.page.fresh ? 'foreground' : 'muted'",
+                        "color": "=(local.puts == payload.page.puts ? local.typed : payload.page.source) == payload.page.source ? 'foreground' : 'muted'",
                         "text": "=item"
                       }
                     ]
@@ -136,7 +135,7 @@
                   {"set": "search", "value": "=value"},
                   {"command": ["traducteur", "list", "=local.list", "=value"]}
                 ],
-                "on-submit": {"command": ["traducteur", "pick", "=local.list", "=value"]}
+                "on-submit": {"command": ["traducteur", "pick", "=local.list", "=value", "=local.puts == payload.page.puts ? local.typed : payload.page.source"]}
               }
             ]
           },
@@ -164,7 +163,7 @@
                         "justify": "center",
                         "radius": "control",
                         "background": "=item.marked ? 'highlight' : item.current ? 'raised' : 'transparent'",
-                        "on-click": {"command": ["traducteur", "pick", "=local.list", "=item.code"]},
+                        "on-click": {"command": ["traducteur", "pick", "=local.list", "=item.code", "=local.puts == payload.page.puts ? local.typed : payload.page.source"]},
                         "children": [
                           {
                             "type": "text",
@@ -214,14 +213,6 @@
           },
           {
             "type": "button",
-            "if": "=payload.page.text != null && payload.page.swaps && (local.list == '' || local.picks != payload.picks)",
-            "icon": "swap_horiz",
-            "text": "Swap",
-            "disabled": "=!payload.page.fresh",
-            "on-click": {"command": ["traducteur", "swap"]}
-          },
-          {
-            "type": "button",
             "if": "=payload.page.text != null",
             "icon": "=payload.page.copied ? 'check' : 'copy'",
             "text": "=payload.page.copied ? 'Copied' : 'Copy'",
@@ -229,10 +220,10 @@
           },
           {
             "type": "button",
-            "if": "=(!payload.live || payload.page.error != null) && (local.list == '' || local.picks != payload.picks)",
+            "if": "=local.list == '' || local.picks != payload.picks",
             "tone": "accent",
             "icon": "translate",
-            "text": "=payload.live ? 'Try again' : 'Translate'",
+            "text": "Translate",
             "disabled": "=payload.problem != null || len(local.puts == payload.page.puts ? local.typed : payload.page.source) == 0",
             "on-click": {"command": ["traducteur", "page", "=local.puts == payload.page.puts ? local.typed : payload.page.source"]}
           }

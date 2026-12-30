@@ -285,6 +285,7 @@ async fn the_language_set_on_the_page_is_the_texts() {
     mochid.command("page", &[]).await;
     let state = mochid.state(|state| state["page"]["source"] == "").await;
     assert_eq!(state["from"], "");
+    assert_eq!(state["page"]["puts"], 1);
 }
 
 #[tokio::test]
@@ -387,86 +388,37 @@ async fn closing_the_island_stops_the_work_and_the_page_keeps_its_text() {
 }
 
 #[tokio::test]
-async fn typing_is_translated_once_it_pauses_and_never_written_back() {
-    let scratch = Scratch::new("typing");
-    scratch.languages("fr", "en");
-    let mut mochid = Mochid::start(&scratch, json!({})).await;
-    let text = "Die Besprechung fällt morgen aus.";
-    let started = Instant::now();
-    for (end, _) in text.char_indices().skip(1) {
-        mochid.command("type", &[("text", &text[..end])]).await;
-    }
-    mochid.command("type", &[("text", text)]).await;
-    let state = mochid
-        .state(|state| {
-            // Nothing in between was translated.
-            assert!(["", text].contains(&state["page"]["source"].as_str().unwrap()));
-            state["page"]["working"] == true
-        })
-        .await;
-    assert!(started.elapsed() >= PAUSE);
-    assert_eq!(state["page"]["source"], text);
-    assert_eq!(state["page"]["puts"], 0);
-    let state = mochid.state(|state| state["page"]["error"] != Value::Null);
-    let state = state.await;
-    assert_eq!(state["page"]["fresh"], true);
-    let downloads = scratch.read("curl").unwrap().lines().count();
-    // The field gives its text when the page opens again, and a space at the
-    // end is no new text.
-    mochid.command("type", &[("text", text)]).await;
-    mochid
-        .command("type", &[("text", &format!("{text} "))])
-        .await;
-    tokio::time::sleep(PAUSE * 2).await;
-    assert_eq!(scratch.read("curl").unwrap().lines().count(), downloads);
-
-    // Emptied by typing, the field has nothing to take.
-    mochid.command("type", &[("text", "")]).await;
-    let state = mochid.state(|state| state["page"]["source"] == "").await;
-    assert_eq!(state["page"]["puts"], 0);
-    // The Clear button empties it.
-    mochid.command("page", &[]).await;
-    let state = mochid.state(|state| state["page"]["puts"] == 1).await;
-    assert_eq!(state["page"]["source"], "");
-}
-
-#[tokio::test]
-async fn a_text_typed_during_a_download_waits_for_it() {
-    let scratch = Scratch::new("typing-download");
-    scratch.languages("fr", "en").write("slow", "");
-    let mut mochid = Mochid::start(&scratch, json!({})).await;
-    mochid
-        .command("type", &[("text", "Die Besprechung fällt")])
-        .await;
-    mochid
-        .state(|state| state["page"]["step"] != Value::Null)
-        .await;
-    let more = "Die Besprechung fällt morgen aus.";
-    mochid.command("type", &[("text", more)]).await;
-    let state = mochid.state(|state| state["page"]["source"] == more).await;
-    assert_eq!(state["page"]["working"], true);
-    assert_eq!(state["page"]["error"], Value::Null);
-    // The first download went to its end.
-    assert_eq!(scratch.read("late").as_deref(), Some("late\n"));
-}
-
-#[tokio::test]
-async fn with_claude_what_is_typed_waits_to_be_asked() {
-    let scratch = Scratch::new("typing-claude");
+async fn picking_a_language_translates_the_pages_text_when_there_is_one() {
+    let scratch = Scratch::new("pick");
     scratch.languages("fr", "en");
     let mut mochid = Mochid::start(&scratch, claude()).await;
-    mochid.command("type", &[("text", "Hello")]).await;
-    let state = mochid.state(|state| state["page"]["fresh"] == false).await;
-    assert_eq!(state["live"], false);
-    tokio::time::sleep(PAUSE * 2).await;
-    assert_eq!(scratch.read("claude"), None);
-    // A new language asks.
-    let picked = [("which", "into"), ("language", "deutsch")];
+    let picked = [("which", "other"), ("language", "español"), ("text", " ")];
+    assert_eq!(mochid.ask("pick", &picked).await, Ok(String::new()));
+    let picked = [
+        ("which", "into"),
+        ("language", "klingon"),
+        ("text", "Hello"),
+    ];
+    assert!(mochid.ask("pick", &picked).await.is_err());
+    let picked = [
+        ("which", "into"),
+        ("language", "deutsch"),
+        ("text", "Hello"),
+    ];
     assert_eq!(mochid.ask("pick", &picked).await, Ok(String::new()));
     let state = mochid.state(|state| state["page"]["text"] != Value::Null);
     let state = state.await;
     assert_eq!(state["page"]["source"], "Hello");
-    assert_eq!(state["into"], "de");
+    assert_eq!(state["page"]["puts"], 0);
+    assert_eq!(
+        (&state["into"], &state["other"]),
+        (&"de".into(), &"es".into())
+    );
+    // Asked once, for the last of the three.
+    assert_eq!(
+        scratch.read("prompt").unwrap().matches("-p --safe").count(),
+        1
+    );
     assert!(
         scratch
             .read("claude")
@@ -504,6 +456,8 @@ async fn the_list_has_what_the_search_finds_and_enter_picks_the_first() {
         .command("list", &[("which", "into"), ("search", "franc")])
         .await;
     let state = mochid.state(|state| sizes(state)[0] == 1).await;
+    assert_eq!(state["list"]["search"], "franc");
+    assert_eq!(state["list"]["rows"], 12);
     assert_eq!(
         state["list"]["columns"][0][0],
         json!({ "code": "fr", "title": "French", "current": true, "marked": true })
@@ -528,50 +482,18 @@ async fn the_list_has_what_the_search_finds_and_enter_picks_the_first() {
 }
 
 #[tokio::test]
-async fn a_swap_translates_the_translation_back() {
-    let scratch = Scratch::new("swap");
-    scratch.languages("fr", "en");
-    let mut mochid = Mochid::start(&scratch, claude()).await;
-    assert!(mochid.ask("swap", &[]).await.is_err());
-    mochid.command("page", &[("text", "Hello\nworld")]).await;
-    let state = mochid.state(|state| state["page"]["text"] != Value::Null);
-    assert_eq!(state.await["page"]["swaps"], true);
-    assert_eq!(mochid.ask("swap", &[]).await, Ok(String::new()));
-    let state = mochid.state(|state| state["page"]["into"] == "English");
-    let state = state.await;
-    assert_eq!(state["page"]["source"], "Bonjour\nle monde");
-    assert_eq!(state["page"]["puts"], 1);
-    assert_eq!(state["from"], "");
-    assert_eq!(
-        scratch.read("claude").unwrap(),
-        "<text>\nBonjour\nle monde\n</text>\n\n\
-         This text is in French. Translate this text into English."
-    );
-    // From German it would come back in English.
-    scratch.write("heard", "de");
-    mochid.command("page", &[("text", "Hallo")]).await;
-    let state = mochid.state(|state| state["page"]["from"] == "German");
-    assert_eq!(state.await["page"]["swaps"], false);
-    assert!(mochid.ask("swap", &[]).await.is_err());
-}
-
-#[tokio::test]
 async fn edit_puts_the_islands_translation_on_the_page() {
     let scratch = Scratch::new("edit");
     scratch.languages("fr", "en");
     let mut mochid = Mochid::start(&scratch, claude()).await;
     mochid.command("show", &[("text", "Hello")]).await;
     mochid.shown().await;
-    mochid.command("type", &[("text", "Something else")]).await;
     assert_eq!(mochid.ask("expand", &[]).await, Ok(String::new()));
-    // The field sends back what it was given, which changes nothing.
-    mochid.command("type", &[("text", "Hello")]).await;
     mochid.command("list", &[("which", "into")]).await;
     let state = mochid.state(|state| state["list"] != Value::Null).await;
     assert_eq!(state["page"]["source"], "Hello");
     assert_eq!(state["page"]["text"], "Bonjour\nle monde");
     assert_eq!(state["page"]["puts"], 1);
-    assert_eq!(state["page"]["fresh"], true);
     let open = ("control-center", "open", PAGE);
     assert!(
         mochid

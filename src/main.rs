@@ -37,8 +37,6 @@ const SHOWN: Duration = Duration::from_secs(20);
 const FAILED: Duration = Duration::from_secs(8);
 /// After its Copy button.
 const COPIED: Duration = Duration::from_millis(1500);
-/// How long the typing on the page stops before the text is translated.
-const PAUSE: Duration = Duration::from_millis(600);
 const PAGE: &str = "traducteur/page";
 /// The columns of the page's list of languages.
 const COLUMNS: usize = 5;
@@ -92,8 +90,6 @@ async fn run(
         island: Place::default(),
         activity: None,
         page: Place::default(),
-        typed: None,
-        due: None,
         puts: 0,
         copied: None,
         search: None,
@@ -117,7 +113,6 @@ async fn run(
                 }
             }
             Some(step) = steps_made.recv() => translator.step(&ctx, step),
-            () = reach(translator.due) => translator.translate_page(),
             () = reach(translator.copied) => translator.copied = None,
         }
         translator.publish(&ctx);
@@ -221,13 +216,9 @@ struct Translator {
     island: Place,
     activity: Option<ActivityId>,
     page: Place,
-    /// What was typed on the page since the text that's translated there.
-    typed: Option<String>,
-    /// When to translate it.
-    due: Option<Instant>,
-    /// How many times something other than typing set the page's text. The
-    /// page's field takes the text only then: one that comes back late would
-    /// replace what is being typed.
+    /// How many times something else than the page's field set its text. The
+    /// field takes the text only then: one that comes back late would replace
+    /// what is being typed.
     puts: u64,
     /// Until when the page's Copy button says it's done.
     copied: Option<Instant>,
@@ -268,19 +259,13 @@ impl Translator {
                 });
                 return;
             }
-            "type" => {
-                self.follow(text("text"));
-                Ok(())
-            }
             "page" => {
                 self.type_in(text("text"));
                 Ok(())
             }
-            "swap" => self.swap(),
             "expand" => self.expand(ctx),
             "copy" => return self.copy(ctx, command),
             "cancel" => {
-                self.due = None;
                 self.page.stop();
                 self.island.stop();
                 self.hide(ctx);
@@ -292,9 +277,8 @@ impl Translator {
             "list" => Which::parse(&text("which")).map(|which| {
                 self.search = Some((which, text("search")));
             }),
-            "pick" => {
-                Which::parse(&text("which")).and_then(|which| self.pick(which, &text("language")))
-            }
+            "pick" => Which::parse(&text("which"))
+                .and_then(|which| self.pick(which, &text("language"), text("text"))),
             "status" => return command.answer(Ok(self.status())),
             other => Err(format!("traducteur has no action {other}")),
         };
@@ -304,8 +288,6 @@ impl Translator {
     fn done(&mut self, ctx: &ModuleCtx, done: Done) {
         match done {
             Done::Translated(place, job, result) => {
-                // Typed while a model was downloading.
-                let outdated = place == Where::Page && self.live() && self.typed.is_some();
                 let shown = match place {
                     Where::Island => &mut self.island,
                     Where::Page => &mut self.page,
@@ -320,9 +302,6 @@ impl Translator {
                 }
                 shown.job = None;
                 shown.step = None;
-                if outdated {
-                    return self.translate_page();
-                }
                 if let Err(problem) = &result {
                     eprintln!("{problem}");
                 }
@@ -411,9 +390,13 @@ impl Translator {
         }
     }
 
-    fn start(&mut self, place: Where, source: Source, from: Option<String>) {
+    fn start(&mut self, place: Where, source: Source) {
         self.next += 1;
         let job = self.next;
+        let from = match place {
+            Where::Island => None,
+            Where::Page => self.from.clone(),
+        };
         let steps = self.steps.clone();
         let work = self.translate(source, from, move |step| {
             let _ = steps.send(Step(place, job, step));
@@ -421,115 +404,32 @@ impl Translator {
         let task = self
             .work
             .spawn(async move { Done::Translated(place, job, work.await) });
-        let shown = match place {
+        let place = match place {
             Where::Island => &mut self.island,
             Where::Page => &mut self.page,
         };
-        shown.stop();
-        shown.job = Some((job, task));
-        // The page keeps the last translation until the new one is made, so
-        // that it doesn't blink at each pause in the typing.
-        if place == Where::Island || matches!(shown.result, Some(Err(_))) {
-            shown.result = None;
-        }
+        place.stop();
+        place.job = Some((job, task));
+        place.result = None;
     }
 
     /// Translates onto the island.
     fn show(&mut self, ctx: &ModuleCtx, source: Source) {
-        self.start(Where::Island, source, None);
+        self.start(Where::Island, source);
         self.present(ctx, false);
     }
 
-    /// Translates a text on the page now, or clears it.
+    /// Translates what was typed on the page, or clears it.
     fn type_in(&mut self, text: String) {
         if text.trim().is_empty() {
-            self.clear();
+            self.page.stop();
+            self.page = Place::default();
+            self.from = None;
             self.puts += 1;
             return;
         }
-        self.typed = Some(text);
-        self.translate_page();
-    }
-
-    /// Follows what is typed on the page, to translate it after a pause. With
-    /// Claude it waits to be asked, since each translation counts toward the
-    /// user's plan.
-    fn follow(&mut self, text: String) {
-        if text.trim().is_empty() {
-            self.clear();
-        } else if self.translates(&text) {
-            // The field sends the text it was given too, and spaces at the end
-            // change nothing.
-            (self.typed, self.due) = (None, None);
-            self.page.source = text;
-        } else {
-            self.typed = Some(text);
-            // A download goes on, or it would start over at each letter: the
-            // text typed since is translated after it.
-            if self.live() && self.page.step.is_none() {
-                self.page.stop();
-                self.due = Some(Instant::now() + PAUSE);
-            }
-        }
-    }
-
-    /// Whether the page has the translation of `text`, or is making it.
-    fn translates(&self, text: &str) -> bool {
-        let text = text.trim();
-        match &self.page.result {
-            _ if self.page.job.is_some() => self.page.source.trim() == text,
-            Some(Ok(outcome)) => outcome.source == text,
-            Some(Err(_)) => self.page.source.trim() == text,
-            None => false,
-        }
-    }
-
-    fn clear(&mut self) {
-        self.page.stop();
-        self.page = Place::default();
-        (self.typed, self.due) = (None, None);
-        self.from = None;
-    }
-
-    /// Translates the page's text as it is now.
-    fn translate_page(&mut self) {
-        self.due = None;
-        if let Some(text) = self.typed.take() {
-            self.page.source = text;
-        }
-        if !self.page.source.is_empty() {
-            let source = Source::Given(self.page.source.clone());
-            self.start(Where::Page, source, self.from.clone());
-        }
-    }
-
-    /// The page's translation and its language, when translating that gives the
-    /// language of the text back: when both are the user's two.
-    fn way_back(&self) -> Option<(&str, &'static str)> {
-        let Some(Ok(outcome)) = &self.page.result else {
-            return None;
-        };
-        let Translation {
-            text, from, into, ..
-        } = &outcome.translation;
-        let theirs = [&self.pair.into, &self.pair.other].map(|code| languages::base(code));
-        let both = [from, into].map(|code| theirs.contains(&languages::base(code)));
-        (both == [true; 2]).then_some((text, languages::known(into)?))
-    }
-
-    /// Puts the page's translation in the place of its text, and translates it
-    /// back.
-    fn swap(&mut self) -> Result<(), String> {
-        let Some((text, language)) = self.way_back() else {
-            return Err("there is no translation between your two languages on the page".into());
-        };
-        let text = text.to_owned();
-        (self.typed, self.due) = (None, None);
-        self.from = None;
-        self.puts += 1;
-        self.page.source.clone_from(&text);
-        self.start(Where::Page, Source::Given(text), Some(language.to_owned()));
-        Ok(())
+        self.start(Where::Page, Source::Given(text.clone()));
+        self.page.source = text;
     }
 
     fn present(&mut self, ctx: &ModuleCtx, copied: bool) {
@@ -572,7 +472,6 @@ impl Translator {
             return Err("there is no translation on the island".into());
         };
         self.page.stop();
-        (self.typed, self.due) = (None, None);
         self.puts += 1;
         self.page.source = outcome.source.clone();
         self.page.result = self.island.result.clone();
@@ -612,13 +511,15 @@ impl Translator {
     }
 
     /// Sets the language the search finds first, and translates the page's text
-    /// again.
-    fn pick(&mut self, which: Which, search: &str) -> Result<(), String> {
+    /// when there is one.
+    fn pick(&mut self, which: Which, search: &str, text: String) -> Result<(), String> {
         let found = languages::search(search, which == Which::From);
         let found = found.first().filter(|_| !search.trim().is_empty());
         let (code, _) = found.ok_or("no language by that name")?;
         let set = self.set(which, code);
-        self.translate_page();
+        if !text.trim().is_empty() {
+            self.type_in(text);
+        }
         set
     }
 
@@ -668,11 +569,6 @@ impl Translator {
             Choice::Firefox => "on this computer",
             Choice::Claude => "with Claude",
         }
-    }
-
-    /// Whether the page translates what is typed after a pause.
-    fn live(&self) -> bool {
-        self.settings.engine == Choice::Firefox
     }
 
     fn status(&self) -> String {
@@ -729,7 +625,7 @@ impl Translator {
                 column.map(row).collect()
             })
             .collect();
-        json!({ "which": which.name(), "columns": columns })
+        json!({ "which": which.name(), "search": search, "rows": rows, "columns": columns })
     }
 
     fn publish(&mut self, ctx: &ModuleCtx) {
@@ -739,13 +635,9 @@ impl Translator {
         page["puts"] = json!(self.puts);
         page["working"] = json!(self.page.job.is_some());
         page["step"] = json!(self.page.step);
-        // Whether the translation is of the text there is now.
-        page["fresh"] = json!(self.typed.is_none() && self.page.job.is_none());
-        page["swaps"] = json!(self.way_back().is_some());
         page["copied"] = json!(self.copied.is_some());
         let state = json!({
             "engine": self.engine(),
-            "live": self.live(),
             "problem": self.problem(),
             "from": self.from.as_deref().unwrap_or_default(),
             "from_title": self.from.as_deref().map(languages::title),
