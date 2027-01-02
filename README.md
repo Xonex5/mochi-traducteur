@@ -55,7 +55,7 @@ In `~/.config/mochi/config.toml`, add `"traducteur"` to `modules`. The settings 
 mochi plugins install traducteur
 ```
 
-This also compiles the page into a `mochi-ui` of your own, which takes a few minutes the first time. Run it again after each Mochi update. Until then a simpler page shows, which is different in this:
+This also compiles the page into a `mochi-ui` of your own, which takes a few minutes the first time. That page only builds for the Mochi version it was made for, 0.5.6 now. After a Mochi update, run `mochi plugins update traducteur`. The page for Mochi 0.5.0 is commit `6b90a39`. Without a build for your version a simpler page shows, which is different in this:
 
 - Click the field to type in it. Ctrl+Enter translates, and Enter starts a new line.
 - In the list of languages, Enter picks the first one found. The arrows do nothing, and Back returns to the text.
